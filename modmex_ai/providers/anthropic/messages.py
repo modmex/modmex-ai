@@ -11,6 +11,7 @@ from modmex_ai.providers.anthropic.mapper import (
     from_messages_payload,
     messages_stream_events,
     messages_stream_events_async,
+    output_schema_told,
     to_messages_payload,
 )
 from modmex_ai.providers.anthropic.profile import ANTHROPIC_MESSAGES_PROFILE
@@ -90,6 +91,7 @@ class AnthropicMessagesModel(HttpModel):
             status_code=status_code,
             model=self.model,
             binding=binding_digest(payload),
+            schema_told=output_schema_told(payload),
         )
 
     def _events(self, payloads, *, payload):

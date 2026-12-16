@@ -38,6 +38,13 @@ from modmex_ai.sessions import SessionItem
 PROVIDER = "anthropic"
 DEFAULT_MAX_TOKENS = 16_000
 MAX_STRICT_TOOLS = 20
+# What the API compiles in one request, added up over the output schema and every strict tool.
+MAX_OPTIONAL_FIELDS = 24
+MAX_UNION_FIELDS = 16
+OUTPUT_SCHEMA_PROMPT = (
+    "Answer only with one JSON object that follows this JSON Schema, "
+    "with no other text and no code fence:\n"
+)
 DEFAULT_STREAM_MAX_TOKENS = 64_000
 EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -75,26 +82,90 @@ def to_messages_payload(
         or (DEFAULT_STREAM_MAX_TOKENS if stream else DEFAULT_MAX_TOKENS),
         "messages": messages,
     }
+    # A schema past what the API compiles is told in the prompt instead of rejected with HTTP 400.
+    output_schema = (
+        to_anthropic_schema(request.output_schema) if request.output_schema else None
+    )
+    output_size = _schema_size(output_schema) if output_schema else (0, 0)
+    told = output_schema is not None and not _compiles(output_size)
+    if told:
+        output_size = (0, 0)
+        instructions = OUTPUT_SCHEMA_PROMPT + json.dumps(
+            output_schema, separators=(",", ":"), ensure_ascii=False
+        )
+        system = f"{system}\n\n{instructions}" if system else instructions
     if system:
         payload["system"] = system
     if request.tools:
-        # The API accepts at most MAX_STRICT_TOOLS strict tools: past it, every tool goes with its
-        # plain schema (choosing which ones stay strict would be arbitrary).
-        strict = request.tool_strict and len(request.tools) <= MAX_STRICT_TOOLS
+        # Past the API's limits every tool goes with its plain schema (choosing which ones stay
+        # strict would be arbitrary).
+        strict = (
+            request.tool_strict
+            and len(request.tools) <= MAX_STRICT_TOOLS
+            and _tools_compile(request.tools, output_size)
+        )
         payload["tools"] = [_tool_payload(tool, strict) for tool in request.tools]
     _drop_stale_thinking(messages, replays, binding_digest(payload))
     output_config: dict[str, Any] = {}
-    if request.output_schema:
-        output_config["format"] = {
-            "type": "json_schema",
-            "schema": to_anthropic_schema(request.output_schema),
-        }
+    if output_schema is not None and not told:
+        output_config["format"] = {"type": "json_schema", "schema": output_schema}
     _apply_settings(payload, output_config, request)
     if output_config:
         payload["output_config"] = output_config
     if stream:
         payload["stream"] = True
     return payload
+
+
+def _compiles(size: tuple[int, int]) -> bool:
+    return size[0] <= MAX_OPTIONAL_FIELDS and size[1] <= MAX_UNION_FIELDS
+
+
+def _tools_compile(tools: list[dict[str, Any]], output_size: tuple[int, int]) -> bool:
+    sizes = [output_size]
+    for tool in tools:
+        sizes.append(_schema_size(to_anthropic_schema(tool.get("parameters") or {})))
+    return _compiles((sum(size[0] for size in sizes), sum(size[1] for size in sizes)))
+
+
+def _schema_size(schema: dict[str, Any]) -> tuple[int, int]:
+    """(optional fields, fields with a union type); a definition counts each time it is used."""
+    definitions = {**(schema.get("definitions") or {}), **(schema.get("$defs") or {})}
+
+    def size(node: Any, inside: tuple[str, ...]) -> tuple[int, int]:
+        if not isinstance(node, dict):
+            return 0, 0
+        optional, unions = 0, 0
+        if isinstance(node.get("type"), list) or "anyOf" in node:
+            unions += 1
+        required = node.get("required") or []
+        properties = node.get("properties") or {}
+        optional += sum(1 for name in properties if name not in required)
+        children = [(child, inside) for child in properties.values()]
+        children.append((node.get("items"), inside))
+        for keyword in ("anyOf", "oneOf", "allOf"):
+            children.extend((child, inside) for child in node.get(keyword) or [])
+        name = str(node.get("$ref") or "").rsplit("/", 1)[-1]
+        if name in definitions and name not in inside:
+            children.append((definitions[name], (*inside, name)))
+        for child, path in children:
+            found = size(child, path)
+            optional, unions = optional + found[0], unions + found[1]
+        return optional, unions
+
+    return size(schema, ())
+
+
+def output_schema_told(payload: dict[str, Any]) -> bool:
+    """Whether the output schema went in the prompt (nothing then keeps a code fence out)."""
+    return OUTPUT_SCHEMA_PROMPT in (payload.get("system") or "")
+
+
+def _without_fence(text: str) -> str:
+    stripped = text.strip()
+    if not (stripped.startswith("```") and stripped.endswith("```") and "\n" in stripped):
+        return stripped
+    return stripped.split("\n", 1)[1][:-3].strip()
 
 
 def beta_headers(request: ModelRequest) -> list[str]:
@@ -550,6 +621,7 @@ def from_messages_payload(
     status_code: int,
     model: str,
     binding: str | None = None,
+    schema_told: bool = False,
 ) -> ModelResponse:
     content = payload.get("content") or []
     stop_reason = payload.get("stop_reason")
@@ -588,6 +660,8 @@ def from_messages_payload(
     text = "".join(
         block.get("text", "") for block in content if block.get("type") == "text"
     )
+    if schema_told:
+        text = _without_fence(text)
     return ModelResponse(
         output_text=text or None,
         tool_calls=tool_calls,

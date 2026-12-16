@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from typing import Any
 
@@ -8,6 +9,8 @@ from modmex_ai.models.base import ModelClient
 from modmex_ai.models.profile import ModelProfile
 from modmex_ai.models.request import ModelRequest
 from modmex_ai.models.response import ModelResponse
+
+logger = logging.getLogger(__name__)
 
 # Errors that mean "stop", not "try the next model": the execution budget is spent.
 _NO_FALLBACK = (RunTimeoutError,)
@@ -38,6 +41,7 @@ class FallbackModel(ModelClient):
                 raise
             except Exception as exc:  # intentionally broad: any model failure falls back
                 last_error = exc
+                _log_failure(model, exc)
         assert last_error is not None
         raise last_error
 
@@ -55,6 +59,7 @@ class FallbackModel(ModelClient):
                 raise
             except Exception as exc:
                 last_error = exc
+                _log_failure(model, exc)
         assert last_error is not None
         raise last_error
 
@@ -73,6 +78,7 @@ class FallbackModel(ModelClient):
                 if emitted:
                     raise
                 last_error = exc
+                _log_failure(model, exc)
         assert last_error is not None
         raise last_error
 
@@ -91,8 +97,16 @@ class FallbackModel(ModelClient):
                 if emitted:
                     raise
                 last_error = exc
+                _log_failure(model, exc)
         assert last_error is not None
         raise last_error
+
+
+def _log_failure(model: ModelClient, error: Exception) -> None:
+    """Without this a model that never answers goes unnoticed: the next one covers for it."""
+    logger.warning(
+        "model %s failed, trying the next one: %s", getattr(model, "model", model), error
+    )
 
 
 async def _astream(model: ModelClient, request: ModelRequest):

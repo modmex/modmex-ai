@@ -159,3 +159,13 @@ def test_agent_with_tools_fails_fast_on_a_model_without_tool_support():
     with pytest.raises(ValueError, match="does not support tools"):
         Agent(name="a", instructions="x", tools=[ping], model=model).run("hi")
     assert model.requests == []
+
+
+def test_a_model_that_fails_is_logged_before_the_next_one_answers(caplog):
+    class Broken(FakeModel):
+        def complete(self, request):
+            raise RuntimeError("schema too complex")
+
+    request = ModelRequest(messages=[])
+    FallbackModel([Broken([]), FakeModel(["ok"])]).complete(request)
+    assert "schema too complex" in caplog.text
