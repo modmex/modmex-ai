@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from codecs import getincrementaldecoder
 from collections.abc import AsyncIterable, Iterable
 from typing import Any
 
@@ -8,8 +9,10 @@ from typing import Any
 def parse_sse_lines(lines: Iterable[bytes | str]):
     data: list[str] = []
     buffer = ""
+    # A chunk can end in the middle of a multibyte character: the decoder keeps its first bytes for the next one.
+    decoder = getincrementaldecoder("utf-8")()
     for chunk in lines:
-        buffer += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+        buffer += decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
             text = line.strip()
@@ -37,8 +40,10 @@ async def parse_sse_lines_async(lines: AsyncIterable[bytes | str]):
     """Asynchronously parse Server-Sent Events without buffering a response."""
     data: list[str] = []
     buffer = ""
+    # A chunk can end in the middle of a multibyte character: the decoder keeps its first bytes for the next one.
+    decoder = getincrementaldecoder("utf-8")()
     async for chunk in lines:
-        buffer += chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+        buffer += decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
         while "\n" in buffer:
             line, buffer = buffer.split("\n", 1)
             text = line.strip()
