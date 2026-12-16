@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
+from modmex_ai.errors import ProviderError
 from modmex_ai.http import AsyncHttpClient, HttpClient, RetryConfig
 from modmex_ai.models import ModelRequest, ModelResponse
 from modmex_ai.providers.anthropic.mapper import (
@@ -65,6 +67,7 @@ class AnthropicMessagesModel(HttpModel):
         self.api_version = api_version
         self.default_headers = dict(default_headers or {})
         self.profile = ANTHROPIC_MESSAGES_PROFILE
+        self._too_complex: set[str] = set()
 
     def default_retry(self) -> RetryConfig:
         return default_retry()
@@ -79,10 +82,64 @@ class AnthropicMessagesModel(HttpModel):
         return headers
 
     def _payload(self, request: ModelRequest, *, stream: bool) -> dict[str, Any]:
-        payload = to_messages_payload(request, self.model, stream=stream)
+        payload = to_messages_payload(
+            request,
+            self.model,
+            stream=stream,
+            compiled=not self._too_complex or _schemas_key(request) not in self._too_complex,
+        )
         if "bedrock" in self.base_url:
             _check_bedrock_support(payload)
         return payload
+
+    # The published limits don't tell every schema the API refuses to compile ("Schema is too
+    # complex"): that request goes again with its schemas uncompiled, and so do the next ones alike.
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        try:
+            return super().complete(request)
+        except ProviderError as error:
+            if not self._refused_schema(request, error):
+                raise
+        return super().complete(request)
+
+    async def acomplete(self, request: ModelRequest) -> ModelResponse:
+        try:
+            return await super().acomplete(request)
+        except ProviderError as error:
+            if not self._refused_schema(request, error):
+                raise
+        return await super().acomplete(request)
+
+    def stream(self, request: ModelRequest):
+        try:
+            yield from super().stream(request)
+            return
+        except ProviderError as error:
+            if not self._refused_schema(request, error):
+                raise
+        yield from super().stream(request)
+
+    async def astream(self, request: ModelRequest):
+        try:
+            async for event in super().astream(request):
+                yield event
+            return
+        except ProviderError as error:
+            if not self._refused_schema(request, error):
+                raise
+        async for event in super().astream(request):
+            yield event
+
+    def _refused_schema(self, request: ModelRequest, error: ProviderError) -> bool:
+        """Whether to send it again, uncompiled; a refusal comes before any output."""
+        key = _schemas_key(request)
+        if error.status_code != 400 or "too complex" not in str(error).lower():
+            return False
+        if key in self._too_complex:
+            return False
+        self._too_complex.add(key)
+        return True
 
     def _parse(self, body, *, headers, status_code, payload) -> ModelResponse:
         return from_messages_payload(
@@ -111,6 +168,11 @@ class AnthropicMessagesModel(HttpModel):
             model=self.model,
             binding=binding_digest(payload),
         )
+
+
+def _schemas_key(request: ModelRequest) -> str:
+    tools = [(tool.get("name"), tool.get("parameters")) for tool in request.tools or []]
+    return json.dumps([request.output_schema, tools], sort_keys=True, default=str)
 
 
 def _check_bedrock_support(payload: dict[str, Any]) -> None:

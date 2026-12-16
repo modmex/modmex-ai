@@ -293,9 +293,13 @@ class AgentExecution:
             raise ValueError("Approval-required tools must be requested one at a time")
         self.tool_call_count += len(tool_calls)
         if self.tool_call_count > self.agent.max_tool_calls:
-            raise MaxToolCallsExceeded(
-                f"Agent {self.agent.name!r} exceeded max_tool_calls"
-            )
+            # With "return_error" the model hears it once and can still answer; insisting ends the run.
+            insists = self.executor.spent
+            if insists or handoff_calls or self.agent.tool_error_policy == "raise":
+                raise MaxToolCallsExceeded(
+                    f"Agent {self.agent.name!r} exceeded max_tool_calls"
+                )
+            self.executor.spent = True
         for tool_call in tool_calls:
             handoff = find_handoff(tool_call, self.agent.handoffs)
             if handoff is None:

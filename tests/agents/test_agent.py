@@ -408,6 +408,45 @@ def test_agent_enforces_max_tool_calls():
         agent.run("hello", model=model)
 
 
+def _lookup_agent(ran):
+    @tool
+    def lookup() -> str:
+        ran.append("lookup")
+        return "ok"
+
+    return Agent(
+        name="agent",
+        instructions="Use tools.",
+        tools=[lookup],
+        max_tool_calls=1,
+        tool_error_policy="return_error",
+    )
+
+
+def _asks(*ids):
+    return ModelResponse(
+        tool_calls=[ToolCall(tool_call_id=id, name="lookup", arguments={}) for id in ids]
+    )
+
+
+def test_out_of_tool_calls_the_model_is_told_and_still_answers():
+    for run in (
+        lambda agent, model: agent.run("hello", model=model),
+        lambda agent, model: asyncio.run(agent.run_async("hello", model=model)),
+    ):
+        ran = []
+        model = FakeModel([_asks("a"), _asks("b", "c"), ModelResponse(output_text="Which load?")])
+        assert run(_lookup_agent(ran), model).output == "Which load?"
+        assert ran == ["lookup"]
+        told = [item.output for item in model.requests[-1].messages if getattr(item, "tool_call_id", None) in ("b", "c") and item.type == "function_call_output"]
+        assert [output["error"]["code"] for output in told] == ["tool_limit", "tool_limit"]
+
+
+def test_a_model_that_insists_past_the_limit_ends_the_run():
+    with pytest.raises(MaxToolCallsExceeded):
+        _lookup_agent([]).run("hello", model=FakeModel([_asks("a"), _asks("b"), _asks("c")]))
+
+
 def test_agent_returns_modmex_output_model():
     agent = Agent(
         name="triage",

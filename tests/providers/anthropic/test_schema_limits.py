@@ -1,3 +1,6 @@
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
 from modmex_ai import Message
@@ -85,3 +88,54 @@ def test_a_told_answer_without_an_object_is_an_error_so_a_fallback_can_answer():
     for text in ("I could not read it.", '{"a": "cut'):
         with pytest.raises(ProviderError, match="without the JSON object"):
             read(text, draft(6))
+
+
+class Refusing:
+    """An API that refuses to compile, and answers once nothing is left to compile."""
+
+    def __init__(self, message="Provider returned HTTP 400: Schema is too complex.", status=400):
+        self.message, self.status, self.sent = message, status, []
+
+    def _check(self, payload):
+        self.sent.append(payload)
+        if "output_config" in payload:
+            raise ProviderError(self.message, status_code=self.status)
+
+    def post_json(self, url, *, headers, data, timeout):
+        self._check(data)
+        body = {"content": [{"type": "text", "text": '{"a": 1}'}], "stop_reason": "end_turn"}
+        return SimpleNamespace(body=body, headers={}, status_code=200)
+
+    def post_json_stream(self, url, *, headers, data, timeout):
+        self._check(data)
+        yield b'data: {"type": "message_stop"}\n\n'
+
+
+def test_a_schema_the_api_refuses_goes_again_uncompiled_and_the_next_time_at_once():
+    api = Refusing()
+    model = AnthropicMessagesModel("claude-x", api_key="test", http_client=api)
+    asked = request(output_schema=draft(5))
+    assert model.complete(asked).output_text == '{"a": 1}'
+    assert asyncio.run(model.acomplete(asked)).output_text == '{"a": 1}'
+    assert ["output_config" in payload for payload in api.sent] == [True, False, False]
+
+
+def test_a_refused_schema_goes_again_when_streaming_too():
+    async def collect(model, asked):
+        return [event async for event in model.astream(asked)]
+
+    for run in (
+        lambda model, asked: list(model.stream(asked)),
+        lambda model, asked: asyncio.run(collect(model, asked)),
+    ):
+        api = Refusing()
+        run(AnthropicMessagesModel("claude-x", api_key="test", http_client=api), request(output_schema=draft(5)))
+        assert ["output_config" in payload for payload in api.sent] == [True, False]
+
+
+def test_any_other_refusal_is_not_sent_again():
+    api = Refusing("Provider returned HTTP 400: credit balance is too low")
+    model = AnthropicMessagesModel("claude-x", api_key="test", http_client=api)
+    with pytest.raises(ProviderError, match="credit"):
+        model.complete(request(output_schema=draft(5)))
+    assert len(api.sent) == 1
