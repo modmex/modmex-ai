@@ -1,4 +1,7 @@
+import pytest
+
 from modmex_ai import Message
+from modmex_ai.errors import ProviderError
 from modmex_ai.models import ModelRequest
 from modmex_ai.providers.anthropic import AnthropicMessagesModel
 from modmex_ai.providers.anthropic.mapper import OUTPUT_SCHEMA_PROMPT, to_messages_payload
@@ -61,13 +64,24 @@ def test_tools_share_the_limit_between_them_and_with_the_output():
         assert all("strict" not in item for item in payload["tools"])
 
 
-def test_a_fence_around_a_told_answer_is_taken_off():
+def read(text, schema):
     model = AnthropicMessagesModel("claude-x", api_key="test")
-    body = {"content": [{"type": "text", "text": '```json\n{"a": 1}\n```'}], "stop_reason": "end_turn"}
+    payload = to_messages_payload(request(output_schema=schema), "claude-x")
+    body = {"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
+    return model._parse(body, headers={}, status_code=200, payload=payload).output_text
 
-    def read(schema):
-        payload = to_messages_payload(request(output_schema=schema), "claude-x")
-        return model._parse(body, headers={}, status_code=200, payload=payload).output_text
 
-    assert read(draft(6)) == '{"a": 1}'
-    assert read(draft(1)).startswith("```json")
+def test_a_told_answer_is_taken_out_of_the_fence_or_the_words_around_it():
+    nested = '{"a": {"b": "x } y"}}'
+    for text in (nested, f"```json\n{nested}\n```", f"Here {{it}} is:\n\n{nested}\n\nOne stop."):
+        assert read(text, draft(6)) == nested
+
+
+def test_a_compiled_answer_is_left_as_it_came():
+    assert read("```json\n{}\n```", draft(1)) == "```json\n{}\n```"
+
+
+def test_a_told_answer_without_an_object_is_an_error_so_a_fallback_can_answer():
+    for text in ("I could not read it.", '{"a": "cut'):
+        with pytest.raises(ProviderError, match="without the JSON object"):
+            read(text, draft(6))
