@@ -12,6 +12,8 @@ class ToolExecutor:
         if error_policy not in {"raise", "return_error"}:
             raise ValueError("Invalid tool error policy")
         self.error_policy = error_policy
+        # Set once the run spent its tool calls: none runs any more, each is answered with that.
+        self.spent = False
         self.tools = {tool.name: tool for tool in tools}
 
     def schemas(self) -> list[dict]:
@@ -21,6 +23,8 @@ class ToolExecutor:
         tool = self.tools.get(tool_call.name)
         if tool is None:
             raise UnknownToolError(f"Unknown tool: {tool_call.name}")
+        if self.spent:
+            return self._not_run(tool_call)
         remaining_seconds()
         state = getattr(context, "state", None)
         if state is not None:
@@ -55,6 +59,8 @@ class ToolExecutor:
         tool = self.tools.get(tool_call.name)
         if tool is None:
             raise UnknownToolError(f"Unknown tool: {tool_call.name}")
+        if self.spent:
+            return self._not_run(tool_call)
         remaining_seconds()
         started = perf_counter()
         outcome = "success"
@@ -76,6 +82,19 @@ class ToolExecutor:
         finally:
             _current_tool_call_id.reset(token)
             self._trace(context, tool_call, started, outcome)
+
+    @staticmethod
+    def _not_run(call: ToolCall) -> ToolResult:
+        message = (
+            "Not run: there are no tool calls left. "
+            "Answer now with what you have, and say what you could not check or do."
+        )
+        error = {"code": "tool_limit", "retryable": False, "message": message}
+        return ToolResult(
+            tool_call_id=call.tool_call_id,
+            name=call.name,
+            output={"ok": False, "error": error},
+        )
 
     def failure(self, call: ToolCall, error: Exception) -> ToolResult:
         if self.error_policy == "raise":
