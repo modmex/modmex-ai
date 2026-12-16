@@ -161,11 +161,18 @@ def output_schema_told(payload: dict[str, Any]) -> bool:
     return OUTPUT_SCHEMA_PROMPT in (payload.get("system") or "")
 
 
-def _without_fence(text: str) -> str:
-    stripped = text.strip()
-    if not (stripped.startswith("```") and stripped.endswith("```") and "\n" in stripped):
-        return stripped
-    return stripped.split("\n", 1)[1][:-3].strip()
+def _told_object(text: str) -> str | None:
+    """The JSON object in an answer that may come with a fence or a sentence around it."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start >= 0:
+        try:
+            _, end = decoder.raw_decode(text, start)
+        except ValueError:
+            start = text.find("{", start + 1)
+            continue
+        return text[start:end]
+    return None
 
 
 def beta_headers(request: ModelRequest) -> list[str]:
@@ -660,8 +667,18 @@ def from_messages_payload(
     text = "".join(
         block.get("text", "") for block in content if block.get("type") == "text"
     )
-    if schema_told:
-        text = _without_fence(text)
+    if schema_told and text and not tool_calls:
+        found = _told_object(text)
+        if found is None:
+            # An error, not an answer: with a fallback the next model takes over.
+            raise ProviderError(
+                f"Anthropic answered without the JSON object (stop_reason={stop_reason})",
+                status_code=status_code,
+                request_id=request_id,
+                response_body=payload,
+                headers=headers,
+            )
+        text = found
     return ModelResponse(
         output_text=text or None,
         tool_calls=tool_calls,
