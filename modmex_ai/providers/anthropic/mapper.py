@@ -69,7 +69,11 @@ _UNSUPPORTED_SCHEMA_KEYS = {
 
 
 def to_messages_payload(
-    request: ModelRequest, model: str, *, stream: bool = False
+    request: ModelRequest,
+    model: str,
+    *,
+    stream: bool = False,
+    compiled: bool = True,
 ) -> dict[str, Any]:
     _check_provider_state(request)
     replays: list[tuple[str | None, list[dict[str, Any]]]] = []
@@ -87,7 +91,7 @@ def to_messages_payload(
         to_anthropic_schema(request.output_schema) if request.output_schema else None
     )
     output_size = _schema_size(output_schema) if output_schema else (0, 0)
-    told = output_schema is not None and not _compiles(output_size)
+    told = output_schema is not None and not (compiled and _compiles(output_size))
     if told:
         output_size = (0, 0)
         instructions = OUTPUT_SCHEMA_PROMPT + json.dumps(
@@ -100,7 +104,8 @@ def to_messages_payload(
         # Past the API's limits every tool goes with its plain schema (choosing which ones stay
         # strict would be arbitrary).
         strict = (
-            request.tool_strict
+            compiled
+            and request.tool_strict
             and len(request.tools) <= MAX_STRICT_TOOLS
             and _tools_compile(request.tools, output_size)
         )
