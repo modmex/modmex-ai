@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 _EXPORTS: dict[str, str] = {
     'OpenAIChatModel': 'modmex_ai.providers.openai.chat',
+    'OpenAIEmbeddingProvider': 'modmex_ai.providers.openai.embeddings',
     'OpenAISpeechProvider': 'modmex_ai.providers.openai.audio',
     'OpenAITranscriptionProvider': 'modmex_ai.providers.openai.audio',
     'OpenAIRealtimeClient': 'modmex_ai.providers.openai.realtime',
@@ -22,6 +23,7 @@ _EXPORTS: dict[str, str] = {
 
 __all__ = [
     "OpenAIChatModel",
+    "OpenAIEmbeddingProvider",
     "OpenAISpeechProvider",
     "OpenAITranscriptionProvider",
     "OpenAIRealtimeClient",
@@ -51,6 +53,7 @@ def __dir__() -> list[str]:
 
 if TYPE_CHECKING:
     from modmex_ai.providers.openai.chat import OpenAIChatModel
+    from modmex_ai.providers.openai.embeddings import OpenAIEmbeddingProvider
     from modmex_ai.providers.openai.audio import OpenAISpeechProvider, OpenAITranscriptionProvider
     from modmex_ai.providers.openai.realtime import (
         OpenAIRealtimeClient,
