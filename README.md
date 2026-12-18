@@ -31,6 +31,7 @@ input -> Flow -> one or more Agents -> output, tools, handoffs, and events
 - `Flow` for multi-agent routing, handoffs, continuation, and sync/async execution.
 - Sessions, snapshots, optimistic concurrency contracts, and approval checkpoints.
 - Realtime and chained voice contracts that keep STT, reasoning, and TTS composable.
+- Text embeddings behind one contract, for search by meaning.
 - Provider-neutral tracing, usage, evals, and host-owned observability.
 
 Install the core package in any Python application:
@@ -570,6 +571,23 @@ After every completed, cancelled, timed-out, or failed bounded turn,
 separate STT, agent, TTS, total latency, and provider retry count.
 Pass a `VoiceTurnObserver` to export those outcomes to the host's own logs or
 metrics backend without adding an observability dependency to this package.
+
+## Embeddings
+
+`EmbeddingProvider` turns texts into vectors (one per text, in order); texts
+that mean the same land close, across languages. Keep the index and the
+searches on the same provider, model and dimensions: vectors from different
+models are not comparable.
+
+```python
+from modmex_ai.providers.openai import OpenAIEmbeddingProvider
+
+embeddings = OpenAIEmbeddingProvider(model="text-embedding-3-small", dimensions=1536)
+[question] = embeddings.embed(["¿sigue disponible la carga?"])
+```
+
+The key comes from `api_key=` or `OPENAI_API_KEY`. Texts are cut to
+`max_characters` (8,000 by default) and sent in batches of 2,048.
 
 ## Model Context Protocol (MCP)
 
