@@ -323,6 +323,11 @@ def _normalize_schema(schema: Any) -> Any:
             schema["type"] = current if "null" in current else [*current, "null"]
         else:
             schema["type"] = [current, "null"]
+        if "enum" in schema:
+            # The API wants every enum value to be of every declared type, so null goes apart.
+            outer = {key: schema.pop(key) for key in ("description", "title", "default") if key in schema}
+            schema["type"] = current
+            return {**outer, "anyOf": [schema, {"type": "null"}]}
     if schema.get("type") == "object" or "properties" in schema:
         schema["properties"] = {
             name: _normalize_schema(value)

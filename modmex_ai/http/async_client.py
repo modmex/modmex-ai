@@ -135,6 +135,9 @@ class AsyncHttpClient:
                         ),
                     ) as response:
                         if raise_for_status:
+                            if getattr(response, "is_error", False):
+                                # The body says why; httpx won't give it once closed.
+                                await response.aread()
                             response.raise_for_status()
                         emitted = True
                         yield response

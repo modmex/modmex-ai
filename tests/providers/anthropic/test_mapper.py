@@ -465,3 +465,20 @@ def test_failed_tool_result_is_flagged_as_error():
     results = [b for m in payload["messages"] for b in m["content"] if b["type"] == "tool_result"]
     assert results[0]["is_error"] is True
     assert "is_error" not in results[1]
+
+
+def test_an_optional_list_of_values_keeps_null_apart():
+    from modmex_ai.providers.anthropic.mapper import _normalize_schema
+
+    field = {
+        "type": "string",
+        "enum": ["setup", "closing"],
+        "nullable": True,
+        "description": "The tab.",
+    }
+    assert _normalize_schema({"type": "object", "properties": {"tab": field}})["properties"] == {
+        "tab": {
+            "description": "The tab.",
+            "anyOf": [{"type": "string", "enum": ["setup", "closing"]}, {"type": "null"}],
+        }
+    }
