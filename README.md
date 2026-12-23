@@ -210,6 +210,13 @@ Notes:
   codes and uses a 300 s timeout, which is still capped by the remaining
   execution budget.
 - Streaming (`run_stream`) is recommended for long or tool-heavy turns.
+- **Narration between tool calls.** On Opus 5.5 and Sonnet 5.5, a note the
+  model writes before a tool call (longer than a sentence or two) comes back as
+  a `thinking` block, empty under the default `display: "omitted"`: a client
+  that shows only text goes quiet. `AnthropicSettings(thinking_display="updates")`
+  asks for those progress notes (the beta header is added for you); they stream
+  as `THINKING_DELTA` events, never as answer text, and are replayed unchanged
+  with the turn.
 
 ## Amazon Bedrock
 
@@ -553,6 +560,33 @@ immediately." so the model starts speaking sooner.
 The callable adapters make it possible to plug in a provider-specific function
 without making that provider a dependency of `modmex-ai`.
 
+## Streaming: thinking, message ends and rejected answers
+
+Besides `TEXT_DELTA`, `TOOL_CALL_DELTA`, `TOOL_FINISHED` and `COMPLETED`, an
+agent stream says where each piece of text belongs:
+
+| Event | Means |
+|---|---|
+| `THINKING_DELTA` | Thinking text (`text_delta`), never part of the answer: progress notes with `thinking_display="updates"`, reasoning summaries with `"summarized"`, Bedrock reasoning text. |
+| `MESSAGE_COMPLETED` | A model response with text ended. `data["final"]` is `True` when its text is the run's answer and `False` when it was narration before a tool call or handoff; `data["text"]` is what it streamed. A bare tool call emits none. |
+| `OUTPUT_REJECTED` | The text just streamed was rejected by an output guardrail, or did not match `output_type`: take it off the screen. `data["retrying"]` says a corrected answer follows; otherwise the run raises (`OutputGuardrailTriggered` / `OutputValidationError`) right after. `data["reason"]` says why. |
+
+```python
+shown = []
+async for event in agent.arun_stream(question):
+    if event.type == AgentStreamEventType.TEXT_DELTA:
+        shown.append(event.text_delta)           # show it as it arrives
+    elif event.type == AgentStreamEventType.MESSAGE_COMPLETED and not event.data["final"]:
+        shown.clear()                            # that was narration, not the answer
+    elif event.type == AgentStreamEventType.OUTPUT_REJECTED:
+        shown.clear()                            # rejected: take it back
+```
+
+An output guardrail runs on the whole answer, so in a stream it runs *after* the
+text has been sent. When the text must never be shown before it passes, run
+without streaming (`run_async`) or hold the text until `MESSAGE_COMPLETED` with
+`final=True`.
+
 ## Native async models
 
 Models can optionally expose `async def acomplete(request)`. `Agent.run_async`
@@ -567,6 +601,12 @@ pip install 'modmex-ai[async]'
 
 Without that extra, the compatible stdlib transport runs in a worker and keeps
 the event loop responsive.
+
+An agent used as a tool (`specialist.as_tool()`) follows the run that calls it:
+in `run_async` and `arun_stream` it awaits the specialist's `run_async`, so it
+does not block the event loop, it can use MCP servers, and it stops when the
+calling run is cancelled or out of time; in a synchronous run it runs
+synchronously. Its usage is added to the calling run's.
 
 ## Realtime transcription
 

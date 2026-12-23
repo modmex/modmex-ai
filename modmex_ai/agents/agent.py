@@ -237,6 +237,11 @@ class Agent:
                             type=AgentStreamEventType.TEXT_DELTA,
                             text_delta=event.text_delta or "",
                         )
+                    elif event.type == ModelStreamEventType.THINKING_DELTA:
+                        yield AgentStreamEvent(
+                            type=AgentStreamEventType.THINKING_DELTA,
+                            text_delta=event.text_delta or "",
+                        )
                     elif event.type == ModelStreamEventType.TOOL_CALL_DELTA:
                         yield AgentStreamEvent(
                             type=AgentStreamEventType.TOOL_CALL_DELTA,
@@ -246,7 +251,13 @@ class Agent:
                         completed = event.response
             if completed is None:
                 raise RuntimeError("Model stream ended without a completed response")
-            step = execution.accept_response(completed)
+            step, settled, error = self._settle(execution, completed)
+            if settled is not None:
+                yield settled
+            if error is not None:
+                raise error
+            if step.rejected is not None:
+                continue
             if step.result is not None:
                 yield AgentStreamEvent(
                     type=AgentStreamEventType.HANDOFF
@@ -301,6 +312,11 @@ class Agent:
                             type=AgentStreamEventType.TEXT_DELTA,
                             text_delta=event.text_delta or "",
                         )
+                    elif event.type == ModelStreamEventType.THINKING_DELTA:
+                        yield AgentStreamEvent(
+                            type=AgentStreamEventType.THINKING_DELTA,
+                            text_delta=event.text_delta or "",
+                        )
                     elif event.type == ModelStreamEventType.TOOL_CALL_DELTA:
                         yield AgentStreamEvent(
                             type=AgentStreamEventType.TOOL_CALL_DELTA,
@@ -310,7 +326,13 @@ class Agent:
                         completed = event.response
             if completed is None:
                 raise RuntimeError("Model stream ended without a completed response")
-            step = execution.accept_response(completed)
+            step, settled, error = self._settle(execution, completed)
+            if settled is not None:
+                yield settled
+            if error is not None:
+                raise error
+            if step.rejected is not None:
+                continue
             if step.result is not None:
                 yield AgentStreamEvent(
                     type=AgentStreamEventType.HANDOFF
@@ -531,6 +553,39 @@ class Agent:
         )
 
     @staticmethod
+    def _settle(execution: AgentExecution, completed: ModelResponse):
+        """Accept a streamed response and say what its streamed text was.
+
+        Returns the step, the event to yield (MESSAGE_COMPLETED, OUTPUT_REJECTED
+        when the text must be taken back, or None for a response with no text
+        that is not the answer), and the error to raise after it, if the answer
+        was rejected for good.
+        """
+        text = completed.output_text or ""
+        try:
+            step = execution.accept_response(completed)
+        except (OutputGuardrailTriggered, OutputValidationError) as error:
+            rejected = AgentStreamEvent(
+                type=AgentStreamEventType.OUTPUT_REJECTED,
+                data={"text": text, "reason": str(error) or type(error).__name__, "retrying": False},
+            )
+            return None, rejected, error
+        if step.rejected is not None:
+            rejected = AgentStreamEvent(
+                type=AgentStreamEventType.OUTPUT_REJECTED,
+                data={"text": text, "reason": step.rejected, "retrying": True},
+            )
+            return step, rejected, None
+        final = step.result is not None and not step.result.handoff_target
+        if not text and not final:
+            return step, None, None  # a bare tool call or handoff: no text to place
+        completed_event = AgentStreamEvent(
+            type=AgentStreamEventType.MESSAGE_COMPLETED,
+            data={"text": text, "final": final},
+        )
+        return step, completed_event, None
+
+    @staticmethod
     def _model_stream_event(
         value: ModelStreamEvent | ModelResponse,
     ) -> ModelStreamEvent:
@@ -551,7 +606,8 @@ class Agent:
         messages: list[Message | SessionItem],
         context: RunContext,
         retry_count: int,
-    ) -> bool:
+    ) -> str | None:
+        """Why the guardrails rejected ``output`` when another attempt is due."""
         try:
             enforce_output_guardrails(output, self.output_guardrails, context=context)
         except OutputGuardrailTriggered as error:
@@ -573,8 +629,8 @@ class Agent:
                     ),
                 ]
             )
-            return True
-        return False
+            return str(error) or type(error).__name__
+        return None
 
     def _initial_messages(
         self, input: Any, *, include_output_schema_prompt: bool = True
@@ -613,7 +669,9 @@ class Agent:
             return text or ""
         if text is None:
             raise OutputValidationError(f"Agent {self.name!r} returned no output")
-        return validate_model(json.loads(text), self.output_type)
+        # validate_model parses the JSON too, so malformed JSON is an
+        # OutputValidationError like any other answer that misses the schema.
+        return validate_model(text, self.output_type)
 
     def _handoff_schemas(self) -> list[dict[str, Any]]:
         return [handoff.schema() for handoff in self.handoffs]

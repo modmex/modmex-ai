@@ -34,6 +34,8 @@ class AgentExecutionStep:
 
     result: AgentResult | None = None
     tool_calls: list[ToolCall] | None = None
+    # Why an output guardrail rejected the answer, when it is being retried.
+    rejected: str | None = None
 
 
 class AgentExecution:
@@ -221,20 +223,21 @@ class AgentExecution:
 
         output = self.agent._parse_output(response.output_text)
         before_guardrail = len(self.messages)
-        if self.run_output_guardrails and self.agent._should_retry_output(
+        rejected = self.run_output_guardrails and self.agent._should_retry_output(
             output=output,
             response_text=response.output_text,
             messages=self.messages,
             context=self.context,
             retry_count=self.output_guardrail_retry_count,
-        ):
+        )
+        if rejected:
             self.output_guardrail_retry_count += 1
             self.pending_messages.extend(
                 item
                 for item in self.messages[before_guardrail:]
                 if getattr(item, "role", None) != "assistant"
             )
-            return AgentExecutionStep()
+            return AgentExecutionStep(rejected=rejected)
         return AgentExecutionStep(result=self._result(output=output))
 
     def begin_tool_call(self, tool_call: ToolCall) -> None:

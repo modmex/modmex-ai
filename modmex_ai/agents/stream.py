@@ -18,6 +18,17 @@ class MCPProgressEvent(BaseModel):
 
 class AgentStreamEventType(str, Enum):
     TEXT_DELTA = "text_delta"
+    # Thinking text, never part of the answer; with Anthropic
+    # thinking_display="updates", the model's progress notes between tool calls.
+    THINKING_DELTA = "thinking_delta"
+    # A model response ended. data["text"] is the text it streamed and
+    # data["final"] says whether that text is the run's answer (True) or
+    # narration before a tool call or handoff (False).
+    MESSAGE_COMPLETED = "message_completed"
+    # A response's streamed text was rejected by an output guardrail or failed
+    # output validation: take it back from the screen. data["retrying"] says a
+    # corrected answer follows; otherwise the run raises right after.
+    OUTPUT_REJECTED = "output_rejected"
     TOOL_CALL_DELTA = "tool_call_delta"
     TOOL_FINISHED = "tool_finished"
     MCP_PROGRESS = "mcp_progress"

@@ -48,6 +48,7 @@ OUTPUT_SCHEMA_PROMPT = (
 DEFAULT_STREAM_MAX_TOKENS = 64_000
 EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+THINKING_UPDATES_BETA = "thinking-display-updates-2026-08-18"
 
 # JSON Schema keywords the structured-output compiler rejects.
 _UNSUPPORTED_SCHEMA_KEYS = {
@@ -188,6 +189,8 @@ def beta_headers(request: ModelRequest) -> list[str]:
     betas = list(settings.betas or [])
     if settings.fallbacks is not None and FALLBACK_BETA not in betas:
         betas.append(FALLBACK_BETA)
+    if settings.thinking_display == "updates" and THINKING_UPDATES_BETA not in betas:
+        betas.append(THINKING_UPDATES_BETA)
     return betas
 
 
@@ -827,7 +830,16 @@ class _StreamAccumulator:
                     )
                 ]
         elif delta_type == "thinking_delta":
-            block["thinking"] = block.get("thinking", "") + delta.get("thinking", "")
+            thinking = delta.get("thinking", "")
+            block["thinking"] = block.get("thinking", "") + thinking
+            if thinking:
+                return [
+                    ModelStreamEvent(
+                        type=ModelStreamEventType.THINKING_DELTA,
+                        text_delta=thinking,
+                        raw=event,
+                    )
+                ]
         elif delta_type == "signature_delta":
             block["signature"] = block.get("signature", "") + delta.get("signature", "")
         elif delta_type == "citations_delta":

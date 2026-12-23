@@ -322,6 +322,7 @@ def test_converse_stream_decodes_binary_events_and_rebuilds_the_turn():
     tool = [e.tool_call.arguments for e in events if e.type == ModelStreamEventType.TOOL_CALL_DELTA]
     final = events[-1].response
     assert text == ["Déjame ", "revisar."]
+    assert [e.text_delta for e in events if e.type == ModelStreamEventType.THINKING_DELTA] == ["pienso"]
     assert tool == ["", '{"id": ', '"L1"}']
     assert final.tool_calls[0].arguments == {"id": "L1"} and final.stop_reason == "tool_use"
     assert final.usage.input_tokens == 30
