@@ -311,6 +311,8 @@ class Agent:
             streaming
             and isinstance(tool, RemoteTool)
             and self.tool_error_policy == "raise"
+            # A timed tool takes the buffered path, where its timeout applies.
+            and tool.timeout is None
         ):
             stream = tool.stream(tool_call.arguments)
             tool_output = None

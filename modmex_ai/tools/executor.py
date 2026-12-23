@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from modmex_ai.errors import UnknownToolError, ToolExecutionError, ToolValidationError
+from modmex_ai.errors import UnknownToolError, ToolExecutionError, ToolTimeoutError, ToolValidationError
 from modmex_ai.budget import bounded_await, remaining_seconds
 from time import perf_counter
 from modmex_ai.models import ToolCall
@@ -107,23 +107,23 @@ class ToolExecutor:
             if isinstance(cause, MCPInputRequired):
                 raise cause
             cause = cause.__cause__
-        code = (
-            "invalid_arguments"
-            if isinstance(error, ToolValidationError)
-            else "tool_failed"
-        )
+        if isinstance(error, ToolValidationError):
+            code, message = "invalid_arguments", "Tool arguments are invalid."
+        elif isinstance(error, ToolTimeoutError):
+            code, message = "tool_timeout", (
+                "The operation did not finish in time and may still complete. "
+                "Do not claim success or repeat writes without verification."
+            )
+        else:
+            code, message = "tool_failed", (
+                "The operation could not be confirmed. Do not claim success or repeat writes without verification."
+            )
         return ToolResult(
             tool_call_id=call.tool_call_id,
             name=call.name,
             output={
                 "ok": False,
-                "error": {
-                    "code": code,
-                    "retryable": False,
-                    "message": "Tool arguments are invalid."
-                    if code == "invalid_arguments"
-                    else "The operation could not be confirmed. Do not claim success or repeat writes without verification.",
-                },
+                "error": {"code": code, "retryable": False, "message": message},
             },
         )
 

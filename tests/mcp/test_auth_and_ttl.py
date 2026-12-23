@@ -169,3 +169,23 @@ def test_without_a_ttl_the_catalog_never_goes_stale(monkeypatch):
     assert asyncio.run(run()) is False
     with pytest.raises(ValueError):
         MCPClientConnection("https://api.test/mcp", http=Wire(), tools_ttl=0)
+
+
+def test_tool_timeout_bounds_each_of_the_servers_tool_calls():
+    from modmex_ai.errors import ToolTimeoutError
+
+    class SlowCalls(Wire):
+        async def post_json(self, url, *, headers=None, data=None, timeout=None):
+            if (json.loads(data) if isinstance(data, bytes) else data)["method"] == "tools/call":
+                await asyncio.sleep(5)
+            return await super().post_json(url, headers=headers, data=data, timeout=timeout)
+
+    async def run():
+        connection = MCPClientConnection("https://api.test/mcp", http=SlowCalls(), discover=False, tool_timeout=0.05)
+        await connection.connect()
+        [lookup] = connection.tools
+        assert lookup.timeout == 0.05
+        with pytest.raises(ToolTimeoutError):
+            await lookup.arun({})
+
+    asyncio.run(run())

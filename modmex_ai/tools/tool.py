@@ -19,6 +19,7 @@ from modmex_ai.errors import (
     ApprovalRequired,
     GuardrailTriggered,
     ToolExecutionError,
+    ToolTimeoutError,
     ToolValidationError,
     RunTimeoutError,
 )
@@ -59,7 +60,10 @@ class Tool:
         output_guardrails: list[ToolOutputGuardrail] | None = None,
         requires_approval: bool = False,
         approval_reason: str | None = None,
+        timeout: float | None = None,
     ) -> None:
+        if timeout is not None and timeout <= 0:
+            raise ValueError("timeout must be positive")
         self.func = func
         self.name = name or func.__name__
         self.description = description or inspect.getdoc(func) or ""
@@ -69,6 +73,10 @@ class Tool:
         self.output_guardrails = output_guardrails or []
         self.requires_approval = requires_approval
         self.approval_reason = approval_reason
+        #: Seconds the tool may run. Past it the run gets ToolTimeoutError (with
+        #: tool_error_policy="return_error", the model is told). An async tool is
+        #: cancelled; a synchronous one runs in a thread that keeps going.
+        self.timeout = timeout
 
     def schema(self) -> dict[str, Any]:
         parameters = {}
@@ -88,12 +96,15 @@ class Tool:
             kwargs = self._prepare_arguments(arguments, context=context)
             self._require_approval(kwargs, context=context)
             kwargs = self._with_context(kwargs, context=context)
-            output = self.func(**kwargs)
+            if self.timeout is not None and not inspect.iscoroutinefunction(self.func):
+                output = self._call_in_thread(kwargs)
+            else:
+                output = self.func(**kwargs)
             if inspect.isawaitable(output):
                 try:
                     asyncio.get_running_loop()
                 except RuntimeError:
-                    output = asyncio.run(output)
+                    output = asyncio.run(self._bounded(output))
                 else:
                     if inspect.iscoroutine(output):
                         output.close()
@@ -122,9 +133,12 @@ class Tool:
             kwargs = self._prepare_arguments(arguments, context=context)
             self._require_approval(kwargs, context=context)
             kwargs = self._with_context(kwargs, context=context)
-            output = self.func(**kwargs)
-            if inspect.isawaitable(output):
-                output = await output
+            if self.timeout is None:
+                output = self.func(**kwargs)
+                if inspect.isawaitable(output):
+                    output = await output
+            else:
+                output = await self._acall_with_timeout(kwargs)
             enforce_tool_output_guardrails(
                 output, self.output_guardrails, context=context
             )
@@ -139,6 +153,82 @@ class Tool:
             raise
         except Exception as exc:
             raise ToolExecutionError(f"Tool {self.name!r} failed: {exc}") from exc
+
+    async def _bounded(self, awaitable: Any) -> Any:
+        import asyncio
+
+        if self.timeout is None:
+            return await awaitable
+        try:
+            return await asyncio.wait_for(awaitable, self.timeout)
+        except asyncio.TimeoutError:
+            raise self._timed_out() from None
+
+    def _call_in_thread(self, kwargs: dict[str, Any]) -> Any:
+        """Run a synchronous call within ``timeout``; the thread cannot be stopped."""
+        import threading
+
+        outcome: dict[str, Any] = {}
+        finished = threading.Event()
+
+        def done(value: Any, error: BaseException | None) -> None:
+            outcome.update(value=value, error=error)
+            finished.set()
+
+        self._start_thread(kwargs, done)
+        if not finished.wait(self.timeout):
+            raise self._timed_out()
+        if outcome["error"] is not None:
+            raise outcome["error"]
+        return outcome["value"]
+
+    async def _acall_with_timeout(self, kwargs: dict[str, Any]) -> Any:
+        import asyncio
+
+        if inspect.iscoroutinefunction(self.func):
+            return await self._bounded(self.func(**kwargs))
+        # A blocking function runs in its own daemon thread: on the event loop it
+        # would hold every coroutine past the timeout, and in asyncio.to_thread the
+        # loop's shutdown (asyncio.run, a Lambda handler) would wait for it to end.
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+
+        def resolve(value: Any, error: BaseException | None) -> None:
+            if future.done():
+                return
+            if error is not None:
+                future.set_exception(error)
+            else:
+                future.set_result(value)
+
+        def done(value: Any, error: BaseException | None) -> None:
+            try:
+                loop.call_soon_threadsafe(resolve, value, error)
+            except RuntimeError:  # the loop closed after the timeout: nobody waits
+                pass
+
+        self._start_thread(kwargs, done)
+        output = await self._bounded(future)
+        return await output if inspect.isawaitable(output) else output
+
+    def _start_thread(self, kwargs: dict[str, Any], done: Callable[[Any, BaseException | None], None]) -> None:
+        import contextvars
+        import threading
+
+        context = contextvars.copy_context()
+
+        def target() -> None:
+            try:
+                value = context.run(self.func, **kwargs)
+            except BaseException as exc:  # handed to the caller
+                done(None, exc)
+            else:
+                done(value, None)
+
+        threading.Thread(target=target, name=f"tool-{self.name}", daemon=True).start()
+
+    def _timed_out(self) -> ToolTimeoutError:
+        return ToolTimeoutError(f"Tool {self.name!r} did not finish within {self.timeout:g} s")
 
     def _require_approval(self, arguments: dict[str, Any], *, context: Any) -> None:
         if not self.requires_approval:
@@ -228,6 +318,7 @@ def tool(
     output_guardrails: list[ToolOutputGuardrail] | None = None,
     requires_approval: bool = False,
     approval_reason: str | None = None,
+    timeout: float | None = None,
 ):
     def decorator(inner: Callable[..., Any]) -> Tool:
         return Tool(
@@ -238,6 +329,7 @@ def tool(
             output_guardrails=output_guardrails,
             requires_approval=requires_approval,
             approval_reason=approval_reason,
+            timeout=timeout,
         )
 
     if func is None:

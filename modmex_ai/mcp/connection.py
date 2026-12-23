@@ -26,6 +26,8 @@ class MCPClientConnection:
     the tools again (a server deployed with new tools is seen without a
     restart). If listing them again fails, the cached catalog keeps serving.
 
+    ``tool_timeout`` bounds each tool call to this server (see ``Tool.timeout``).
+
     ``auth`` signs each request (see :class:`MCPClient`), e.g.
     ``AwsSigV4(service="execute-api")`` for an API Gateway with IAM auth.
     """
@@ -40,6 +42,7 @@ class MCPClientConnection:
         discover: bool = True,
         auth: Any = None,
         tools_ttl: float | None = None,
+        tool_timeout: float | None = None,
     ) -> None:
         if client is not None and url_or_client is not None:
             raise ValueError("Provide either url_or_client or client, not both")
@@ -66,6 +69,10 @@ class MCPClientConnection:
             raise ValueError("tools_ttl must be positive")
         self.discover_on_connect = discover
         self.tools_ttl = tools_ttl
+        if tool_timeout is not None and tool_timeout <= 0:
+            raise ValueError("tool_timeout must be positive")
+        #: Seconds each of this server's tool calls may take (see Tool.timeout).
+        self.tool_timeout = tool_timeout
         self._listed_at: float | None = None
         self._tools: list[RemoteTool] | None = None
         self._connected = False
@@ -124,7 +131,7 @@ class MCPClientConnection:
     async def _discover(self, generation: int) -> None:
         if self.discover_on_connect:
             await self.client.discover()
-        tools = await self.client.list_tools()
+        tools = self._timed(await self.client.list_tools())
         if generation == self._generation:
             self._tools = tools
             self._listed_at = monotonic()
@@ -134,9 +141,15 @@ class MCPClientConnection:
         if not self._connected:
             await self.connect()
         else:
-            self._tools = await self.client.list_tools()
+            self._tools = self._timed(await self.client.list_tools())
             self._listed_at = monotonic()
         return self.tools
+
+    def _timed(self, tools: list[RemoteTool]) -> list[RemoteTool]:
+        if self.tool_timeout is not None:
+            for remote in tools:
+                remote.timeout = self.tool_timeout
+        return tools
 
     def invalidate_tools_cache(self) -> None:
         self._generation += 1

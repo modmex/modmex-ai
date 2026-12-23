@@ -728,6 +728,13 @@ except RunTimeoutError:
 `return_error` converts ToolExecutionError/ToolValidationError into sanitized function
 outputs with `ok: false`, an error code, and `retryable: false`. The model can then
 respond without exposing internal exception text. There are no automatic tool retries.
+
+A tool can have its own time limit, so one slow call does not use up the whole
+run's budget: `@tool(timeout=5)`, or `MCPClientConnection(url, tool_timeout=5)`
+for every tool of an MCP server. Past it the run gets `ToolTimeoutError`; with
+`return_error` the model gets `code: "tool_timeout"` and answers. An async tool is
+cancelled. A synchronous one runs in a daemon thread that cannot be stopped and
+may still finish its work, so treat a timed-out write as unconfirmed.
 Approvals, remote MCP requests for human input, guardrail blocks, cancellation, unknown tools and execution deadlines still
 propagate. With recovery enabled, remote MCP tools use their buffered call path even
 in agent streaming; model streaming remains available, but MCP progress is not emitted.
