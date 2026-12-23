@@ -44,6 +44,27 @@ from modmex_ai.tools.tool import ToolResult
 _NESTED_USAGE_STATE_KEY = "__modmex_ai_nested_usage"
 
 
+def _nested_output(result: AgentResult, ctx: Any) -> Any:
+    if isinstance(ctx, RunContext):
+        nested_usage = ctx.state.setdefault(_NESTED_USAGE_STATE_KEY, Usage())
+        nested_usage.add(result.usage)
+    return result.output
+
+
+class _AgentTool(Tool):
+    """The tool :meth:`Agent.as_tool` returns: async runs await the agent."""
+
+    def __init__(self, agent: "Agent", func, **options: Any) -> None:
+        super().__init__(func, **options)
+        self.agent = agent
+
+    async def _ainvoke(self, kwargs: dict[str, Any]) -> Any:
+        ctx = kwargs.get("ctx")
+        run = self.agent.run_async(kwargs["input"], context=ctx)
+        result = await self._bounded(run)
+        return _nested_output(result, ctx)
+
+
 class Agent:
     def __init__(
         self,
@@ -130,14 +151,19 @@ class Agent:
     def as_tool(
         self, *, tool_name: str | None = None, tool_description: str | None = None
     ) -> Tool:
-        def run_agent(input: str, ctx=None) -> Any:
-            result = self.run(input, context=ctx)
-            if isinstance(ctx, RunContext):
-                nested_usage = ctx.state.setdefault(_NESTED_USAGE_STATE_KEY, Usage())
-                nested_usage.add(result.usage)
-            return result.output
+        """This agent as a tool another agent can call with an ``input`` text.
 
-        return create_tool(
+        Called from a synchronous run it runs with :meth:`run`; from an async
+        run (``run_async``, ``arun_stream``) it awaits :meth:`run_async`, so it
+        does not block the event loop, it can use MCP servers, and it stops
+        when the calling run is cancelled or out of time. Its usage is added
+        to the calling run's.
+        """
+        def run_agent(input: str, ctx=None) -> Any:
+            return _nested_output(self.run(input, context=ctx), ctx)
+
+        return _AgentTool(
+            self,
             run_agent,
             name=tool_name or self.name,
             description=tool_description or self.instructions,

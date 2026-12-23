@@ -133,12 +133,7 @@ class Tool:
             kwargs = self._prepare_arguments(arguments, context=context)
             self._require_approval(kwargs, context=context)
             kwargs = self._with_context(kwargs, context=context)
-            if self.timeout is None:
-                output = self.func(**kwargs)
-                if inspect.isawaitable(output):
-                    output = await output
-            else:
-                output = await self._acall_with_timeout(kwargs)
+            output = await self._ainvoke(kwargs)
             enforce_tool_output_guardrails(
                 output, self.output_guardrails, context=context
             )
@@ -226,6 +221,15 @@ class Tool:
                 done(value, None)
 
         threading.Thread(target=target, name=f"tool-{self.name}", daemon=True).start()
+
+    async def _ainvoke(self, kwargs: dict[str, Any]) -> Any:
+        """Call the function from an async run, within ``timeout``."""
+        if self.timeout is None:
+            output = self.func(**kwargs)
+            if inspect.isawaitable(output):
+                output = await output
+            return output
+        return await self._acall_with_timeout(kwargs)
 
     def _timed_out(self) -> ToolTimeoutError:
         return ToolTimeoutError(f"Tool {self.name!r} did not finish within {self.timeout:g} s")

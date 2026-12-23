@@ -602,6 +602,12 @@ async for transcript in session.events():
 Retries apply only to STT/TTS provider I/O, never to the text flow, tools, or
 handoffs. Call `cancel_current_turn()` to cooperatively stop a streaming turn
 before its next provider chunk; hosts can still cancel the owning task when an
+An agent used as a tool (`specialist.as_tool()`) follows the run that calls it:
+in `run_async` and `arun_stream` it awaits the specialist's `run_async`, so it
+does not block the event loop, it can use MCP servers, and it stops when the
+calling run is cancelled or out of time; in a synchronous run it runs
+synchronously. Its usage is added to the calling run's.
+
 immediate interruption of a blocked transport is required.
 
 After every completed, cancelled, timed-out, or failed bounded turn,
