@@ -49,6 +49,16 @@ class ModelTimeoutError(ProviderError):
     pass
 
 
+class IncompleteResponseError(ProviderError):
+    """A streamed response ended before the provider said it was done.
+
+    The connection closed (or the provider stopped) without its terminal event,
+    so the text and tool calls received so far may be cut: none of them is acted
+    on. The error is raised after the deltas already emitted; a caller that
+    showed them should treat them as unfinished.
+    """
+
+
 class RunTimeoutError(ModmexAIError):
     """The execution deadline expired; writes may have completed before timeout."""
 

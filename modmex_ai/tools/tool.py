@@ -87,6 +87,7 @@ class Tool:
         try:
             kwargs = self._prepare_arguments(arguments, context=context)
             self._require_approval(kwargs, context=context)
+            kwargs = self._with_context(kwargs, context=context)
             output = self.func(**kwargs)
             if inspect.isawaitable(output):
                 try:
@@ -120,6 +121,7 @@ class Tool:
         try:
             kwargs = self._prepare_arguments(arguments, context=context)
             self._require_approval(kwargs, context=context)
+            kwargs = self._with_context(kwargs, context=context)
             output = self.func(**kwargs)
             if inspect.isawaitable(output):
                 output = await output
@@ -177,11 +179,13 @@ class Tool:
             arguments = json.loads(arguments or "{}")
         kwargs = self._coerce_arguments(arguments)
         enforce_tool_input_guardrails(kwargs, self.input_guardrails, context=context)
-        if "context" in self.signature.parameters:
-            kwargs["context"] = context
-        if "ctx" in self.signature.parameters:
-            kwargs["ctx"] = context
         return kwargs
+
+    def _with_context(self, kwargs: dict[str, Any], *, context: Any) -> dict[str, Any]:
+        """Add the run context the function asks for. Only after approval: an approval
+        request (and the checkpoint built from it) holds the model's arguments alone."""
+        injected = {name: context for name in ("context", "ctx") if name in self.signature.parameters}
+        return {**kwargs, **injected} if injected else kwargs
 
     def _coerce_arguments(self, arguments: dict[str, Any]) -> dict[str, Any]:
         expected = {

@@ -5,6 +5,7 @@ import pytest
 
 from modmex import BaseModel
 
+from modmex_ai.errors import IncompleteResponseError
 from modmex_ai.messages import FileInput, ImageInput, InputDetail, Message, TextInput
 from modmex_ai.models import ModelRequest, ModelSettings
 from modmex_ai.providers.openai.mapper import (
@@ -59,6 +60,7 @@ def test_chat_stream_mapper_emits_text_tool_deltas_and_a_completed_response():
                         }
                     ]
                 },
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
             ],
             headers={},
             status_code=200,
@@ -642,22 +644,22 @@ def test_openai_mapper_normalizes_nested_schema_provider_state_and_incomplete_st
         _provider_state_from_response({"conversation": {"id": "c"}}).conversation_id
         == "c"
     )
-    events = list(
-        responses_stream_events(
-            [
-                {
-                    "type": "response.function_call_arguments.done",
-                    "call_id": "tool",
-                    "name": "lookup",
-                    "arguments": "{}",
-                },
-            ],
-            headers={},
-            status_code=200,
-            model="gpt",
-        )
+    # A stream cut before response.completed never hands over its tool call.
+    events = responses_stream_events(
+        [
+            {
+                "type": "response.function_call_arguments.done",
+                "call_id": "tool",
+                "name": "lookup",
+                "arguments": "{}",
+            },
+        ],
+        headers={},
+        status_code=200,
+        model="gpt",
     )
-    assert events[-1].response.tool_calls[0].name == "lookup"
+    with pytest.raises(IncompleteResponseError, match="cut"):
+        list(events)
 
 
 @pytest.mark.parametrize(

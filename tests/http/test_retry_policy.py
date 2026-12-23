@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from email.utils import format_datetime
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 
 from modmex_ai.budget import execution_budget
@@ -91,3 +92,35 @@ def test_async_http_honors_retry_after_and_remaining_budget():
 
     asyncio.run(run())
     assert len(requests) == 1
+
+
+def test_a_refused_stream_says_why_and_a_busy_one_is_tried_again():
+    answers = [
+        (529, b'{"error": {"message": "Overloaded"}}'),
+        (400, b'{"error": {"message": "tools.1: Invalid schema"}}'),
+    ]
+
+    class Body(httpx.AsyncByteStream):
+        def __init__(self, content):
+            self.content = content
+
+        async def __aiter__(self):
+            yield self.content
+
+    def respond(_request):
+        status, content = answers.pop(0)
+        return httpx.Response(status, stream=Body(content))
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = AsyncHttpClient(
+                client=transport, retry=RetryConfig(attempts=2, backoff_seconds=0)
+            )
+            async for _ in client.post_json_stream("https://example.test", headers={}, data={}):
+                pass
+
+    with pytest.raises(ProviderError) as refused:
+        asyncio.run(scenario())
+    assert refused.value.status_code == 400
+    assert "Invalid schema" in str(refused.value)
+    assert answers == []

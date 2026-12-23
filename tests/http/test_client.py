@@ -328,7 +328,7 @@ def test_async_http_client_streams_retries_and_maps_provider_failures(monkeypatc
         def json(self):
             return {"ok": True}
 
-        async def aiter_bytes(self, *, chunk_size):
+        async def aiter_bytes(self, chunk_size=None):
             yield b"one"
             yield b""
             yield b"two"

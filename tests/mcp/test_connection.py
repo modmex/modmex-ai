@@ -198,3 +198,96 @@ def test_agent_drops_mcp_tools_the_server_no_longer_lists():
         assert [tool.name for tool in agent.tools] == ["lookup"]
 
     asyncio.run(run())
+
+
+class SlowHttp(ConnectionHttp):
+    """Each request waits on `gate`, so concurrent connects overlap."""
+
+    def __init__(self, fail_first: bool = False):
+        super().__init__()
+        self.gate = asyncio.Event()
+        self.fail_first = fail_first
+
+    async def post_json(self, url, *, headers=None, data=None, timeout=None):
+        await self.gate.wait()
+        if self.fail_first:
+            self.fail_first = False
+            self.calls += 1
+            raise ConnectionError("down")
+        return await super().post_json(url, headers=headers, data=data, timeout=timeout)
+
+
+def test_concurrent_connects_share_one_discovery() -> None:
+    async def run() -> None:
+        http = SlowHttp()
+        connection = MCPClientConnection(MCPClient("https://example.test/mcp", http=http))
+        waiting = [asyncio.create_task(connection.connect()) for _ in range(5)]
+        await asyncio.sleep(0)
+        http.gate.set()
+        assert await asyncio.gather(*waiting) == [connection] * 5
+        assert http.calls == 2  # one server/discover and one tools/list, not five of each
+        assert [tool.name for tool in connection.tools] == ["lookup"]
+
+    asyncio.run(run())
+
+
+def test_a_failed_shared_discovery_reaches_every_waiter_and_the_next_connect_retries() -> None:
+    async def run() -> None:
+        http = SlowHttp(fail_first=True)
+        connection = MCPClientConnection(MCPClient("https://example.test/mcp", http=http), discover=False)
+        waiting = [asyncio.create_task(connection.connect()) for _ in range(2)]
+        await asyncio.sleep(0)
+        http.gate.set()
+        results = await asyncio.gather(*waiting, return_exceptions=True)
+        assert all(isinstance(result, Exception) for result in results)
+        assert connection.connected is False
+        await connection.connect()
+        assert connection.connected is True
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_waiter_does_not_cancel_the_others_discovery() -> None:
+    async def run() -> None:
+        http = SlowHttp()
+        connection = MCPClientConnection(MCPClient("https://example.test/mcp", http=http))
+        cancelled = asyncio.create_task(connection.connect())
+        kept = asyncio.create_task(connection.connect())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.sleep(0)
+        http.gate.set()
+        assert await kept is connection
+        assert connection.connected is True
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+
+    asyncio.run(run())
+
+
+def test_close_during_discovery_does_not_leave_the_connection_connected() -> None:
+    async def run() -> None:
+        http = SlowHttp()
+        connection = MCPClientConnection(MCPClient("https://example.test/mcp", http=http))
+        connecting = asyncio.create_task(connection.connect())
+        await asyncio.sleep(0)
+        await connection.close()
+        http.gate.set()
+        await connecting
+        assert connection.connected is False
+
+    asyncio.run(run())
+
+
+def test_each_event_loop_runs_its_own_discovery() -> None:
+    # A warm Lambda runs each invocation on a new loop; a module-scoped connection must keep working.
+    http = ConnectionHttp()
+    connection = MCPClientConnection(MCPClient("https://example.test/mcp", http=http))
+
+    async def connect_and_forget() -> None:
+        await connection.connect()
+        connection.invalidate_tools_cache()
+
+    asyncio.run(connect_and_forget())
+    asyncio.run(connect_and_forget())
+    assert http.calls == 4

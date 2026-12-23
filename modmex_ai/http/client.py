@@ -143,7 +143,11 @@ class HttpClient:
         chunk_size: int = 8_192,
         timeout: float | None = None,
     ) -> Iterator[bytes]:
-        """Yield a chunked binary HTTP response without buffering it in memory."""
+        """Yield a streamed HTTP response as its bytes arrive, without buffering it.
+
+        ``chunk_size`` is the most one chunk holds, never what a chunk waits for:
+        a server-sent event is handed over as soon as it is read.
+        """
         payload = encode_json_body(data)
         request = urllib.request.Request(
             url,
@@ -239,7 +243,10 @@ class HttpClient:
                 with urllib.request.urlopen(
                     request, timeout=bounded_timeout(timeout)
                 ) as response:
-                    while chunk := response.read(chunk_size):
+                    # read() waits until chunk_size bytes or the end; read1() returns
+                    # what has arrived, so each event reaches the caller when it comes.
+                    read = getattr(response, "read1", None) or response.read
+                    while chunk := read(chunk_size):
                         emitted = True
                         yield chunk
                 return

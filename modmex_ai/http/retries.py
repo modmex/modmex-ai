@@ -31,7 +31,7 @@ class RetryConfig:
         self.attempts = attempts
         self.backoff_seconds = backoff_seconds
         self.status_codes = (
-            {408, 409, 429, 500, 502, 503, 504}
+            {408, 409, 429, 500, 502, 503, 504, 529}
             if status_codes is None
             else status_codes
         )

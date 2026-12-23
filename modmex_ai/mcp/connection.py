@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
 from modmex_ai.http.async_client import AsyncHttpClient
 from modmex_ai.mcp.client import MCPClient
 from modmex_ai.mcp.tools import RemoteTool
 from modmex_ai.mcp.client import MCPHeaders
+
+if TYPE_CHECKING:
+    import asyncio
 
 
 class MCPClientConnection:
@@ -48,6 +52,10 @@ class MCPClientConnection:
         self.discover_on_connect = discover
         self._tools: list[RemoteTool] | None = None
         self._connected = False
+        # One discovery at a time: callers that arrive while it runs wait for it.
+        self._connecting: asyncio.Task | None = None
+        # Bumped by close/invalidate so a discovery started before them is not kept.
+        self._generation = 0
 
     @property
     def connected(self) -> bool:
@@ -62,11 +70,30 @@ class MCPClientConnection:
     async def connect(self) -> "MCPClientConnection":
         if self._connected and self._tools is not None:
             return self
+        import asyncio  # not at import time: importing modmex_ai stays cheap on cold starts
+
+        loop = asyncio.get_running_loop()
+        task = self._connecting
+        # A task of a finished or another event loop (a warm Lambda runs each
+        # invocation on a new one) is not waited on: this loop starts its own.
+        if task is None or task.done() or task.get_loop() is not loop:
+            task = loop.create_task(self._discover(self._generation))
+            self._connecting = task
+        try:
+            # shield: a caller cancelled while waiting does not cancel the others' discovery.
+            await asyncio.shield(task)
+        finally:
+            if task.done() and self._connecting is task:
+                self._connecting = None
+        return self
+
+    async def _discover(self, generation: int) -> None:
         if self.discover_on_connect:
             await self.client.discover()
-        self._tools = await self.client.list_tools()
-        self._connected = True
-        return self
+        tools = await self.client.list_tools()
+        if generation == self._generation:
+            self._tools = tools
+            self._connected = True
 
     async def refresh_tools(self) -> list[RemoteTool]:
         if not self._connected:
@@ -76,10 +103,14 @@ class MCPClientConnection:
         return self.tools
 
     def invalidate_tools_cache(self) -> None:
+        self._generation += 1
+        self._connecting = None
         self._tools = None
         self._connected = False
 
     async def close(self) -> None:
+        self._generation += 1
+        self._connecting = None
         self._connected = False
         self._tools = None
         if self._owns_client:

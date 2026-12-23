@@ -690,6 +690,12 @@ export these metrics; supply RetryConfig(on_retry=...) for sanitized retry event
 HTTP retries honor Retry-After (seconds or HTTP date), skip exhausted billing quota,
 respect the active execution budget and support optional jitter_seconds. An explicitly
 empty status_codes set disables retries. Streams are never replayed after output starts.
+Streamed bytes reach the parser as they arrive (`chunk_size` only caps a chunk), so
+the first token is not held back. A stream that ends without its terminal event
+(Responses `response.completed`/`response.incomplete`, a Chat `finish_reason`,
+Anthropic `message_stop`, Bedrock `messageStop`) raises `IncompleteResponseError`:
+its text and tool calls may be cut, so no tool runs from it. Deltas already emitted
+were unfinished; before any output, a `FallbackModel` tries the next model.
 Transport/network timeouts retain their existing fail-fast policy. No HTTP connection
 pooling was replaced: AsyncHttpClient already owns/reuses its transport explicitly.
 

@@ -6,6 +6,7 @@ from copy import deepcopy
 from collections.abc import AsyncIterable, Iterable
 from typing import Any
 
+from modmex_ai.errors import IncompleteResponseError, ProviderError
 from modmex_ai.messages import FileInput, ImageInput, Message, TextInput
 from modmex_ai.models import (
     ModelRequest,
@@ -224,6 +225,9 @@ class _ChatStreamAccumulator:
         return events
 
     def finish(self) -> ModelStreamEvent:
+        # Every complete choice ends with a finish_reason; without one the stream was cut.
+        if self.finish_reason is None:
+            raise _incomplete(self.headers, received=bool(self.text_parts or self.calls))
         return ModelStreamEvent.completed(
             ModelResponse(
                 output_text="".join(self.text_parts) or None,
@@ -284,29 +288,41 @@ class _ResponsesStreamAccumulator:
             state = self.calls.setdefault(key, {"id": key, "name": "", "arguments": ""})
             state["name"] = event.get("name") or state["name"]
             state["arguments"] = event.get("arguments") or state["arguments"]
-        elif event_type == "response.completed" and isinstance(event.get("response"), dict):
+        elif event_type in {"response.completed", "response.incomplete"} and isinstance(
+            event.get("response"), dict
+        ):
+            # incomplete is still terminal: its status says why (max_output_tokens,
+            # content_filter) and becomes the response's stop_reason.
             self.completed = from_responses_payload(
                 event["response"],
                 headers=self.headers,
                 status_code=self.status_code,
                 model=self.model,
             )
+        elif event_type in {"response.failed", "error"}:
+            response = event.get("response") if isinstance(event.get("response"), dict) else {}
+            error = response.get("error") or event.get("error") or event
+            message = error.get("message") or error.get("code") if isinstance(error, dict) else error
+            raise ProviderError(
+                f"OpenAI stream failed: {message or event_type}",
+                request_id=response.get("id"),
+                response_body=event,
+                headers=self.headers,
+            )
         return []
 
     def finish(self) -> ModelStreamEvent:
-        if self.completed is not None:
-            return ModelStreamEvent.completed(self.completed)
-        return ModelStreamEvent.completed(
-            ModelResponse(
-                output_text="".join(self.text_parts) or None,
-                tool_calls=_accumulated_calls(self.calls),
-                raw=self.raw_payloads,
-                headers=self.headers,
-                status_code=self.status_code,
-                provider="openai",
-                model=self.model,
-            )
-        )
+        if self.completed is None:
+            raise _incomplete(self.headers, received=bool(self.text_parts or self.calls))
+        return ModelStreamEvent.completed(self.completed)
+
+
+def _incomplete(headers: dict[str, str], *, received: bool) -> IncompleteResponseError:
+    return IncompleteResponseError(
+        "OpenAI stream ended before the response was complete"
+        + (" (the text or tool calls received are cut)" if received else ""),
+        headers=headers,
+    )
 
 
 def _accumulated_calls(calls: dict[Any, dict[str, str]]) -> list[ToolCall]:

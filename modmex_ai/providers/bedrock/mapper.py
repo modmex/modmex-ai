@@ -26,7 +26,7 @@ from collections.abc import AsyncIterable, Callable, Iterable
 from copy import deepcopy
 from typing import Any
 
-from modmex_ai.errors import ModelRefusalError, ProviderError
+from modmex_ai.errors import IncompleteResponseError, ModelRefusalError, ProviderError
 from modmex_ai.messages import FileInput, ImageInput, Message, TextInput
 from modmex_ai.models import (
     ModelRequest,
@@ -662,6 +662,11 @@ class _StreamAccumulator:
             raise ProviderError("Bedrock streamed invalid tool input JSON", response_body={"partial_json": text}) from exc
 
     def finish(self) -> ModelResponse:
+        # messageStop carries the stopReason; a stream without it was cut short.
+        if self.stop_reason is None:
+            raise IncompleteResponseError(
+                "Bedrock stream ended before the message was complete", headers=self.headers
+            )
         for index in list(self.tool_json):
             self._finish_tool(index)
         body = {
