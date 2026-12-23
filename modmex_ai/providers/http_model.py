@@ -44,6 +44,7 @@ class HttpModel(AsyncModelClient):
         #: headers`` (e.g. ``modmex_ai.aws.AwsSigV4``). When set, the body is
         #: encoded once and that exact byte string is signed and sent.
         self.auth = auth
+        self._owns_http_client = http_client is None
         self.http_client = http_client or HttpClient(
             retry=self.default_retry(), timeout=self.default_timeout
         )

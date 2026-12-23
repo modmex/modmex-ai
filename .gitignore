@@ -224,3 +224,4 @@ __marimo__/
 .examples/output/
 .doc/
 
+.DS_Store

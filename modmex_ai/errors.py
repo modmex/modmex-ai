@@ -71,6 +71,11 @@ class ToolExecutionError(ModmexAIError):
     pass
 
 
+class ToolTimeoutError(ToolExecutionError):
+    """A tool ran past its ``timeout``. Its work may still complete (a request
+    already sent, a thread that cannot be stopped): verify before repeating it."""
+
+
 class OutputValidationError(ModmexAIError):
     pass
 

@@ -311,6 +311,8 @@ class Agent:
             streaming
             and isinstance(tool, RemoteTool)
             and self.tool_error_policy == "raise"
+            # A timed tool takes the buffered path, where its timeout applies.
+            and tool.timeout is None
         ):
             stream = tool.stream(tool_call.arguments)
             tool_output = None
@@ -421,7 +423,8 @@ class Agent:
         tasks = [
             asyncio.create_task(client.connect())
             for client in self.mcp_clients
-            if not client.connected
+            # stale: a tools_ttl has passed, so the catalog is listed again.
+            if not client.connected or getattr(client, "stale", False)
         ]
         try:
             await asyncio.gather(*tasks)
@@ -464,7 +467,11 @@ class Agent:
                 elif name in attached:
                     self.tools[existing] = remote_tool
                 else:
-                    raise ValueError(f"Duplicate tool name from MCP client: {name}")
+                    raise ValueError(
+                        f"Duplicate tool name from MCP client: {name}; give the "
+                        "connection a prefix (MCPClientConnection(url, prefix=...)) "
+                        "to namespace its tools"
+                    )
             attached.clear()
             attached.update(current)
 

@@ -169,3 +169,91 @@ def test_a_model_that_fails_is_logged_before_the_next_one_answers(caplog):
     request = ModelRequest(messages=[])
     FallbackModel([Broken([]), FakeModel(["ok"])]).complete(request)
     assert "schema too complex" in caplog.text
+
+
+# --- 0.9: empty answers, programming errors and a timeout per model ---------
+
+import asyncio as _asyncio
+
+from modmex_ai.models import ModelSettings, ModelStreamEvent, ModelStreamEventType
+
+
+class _Recording(FakeModel):
+    """Answers like FakeModel and remembers the timeout each request carried."""
+
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.timeouts = []
+
+    def complete(self, request):
+        self.timeouts.append(request.settings.timeout if request.settings else None)
+        return super().complete(request)
+
+
+def test_an_empty_answer_goes_to_the_next_model():
+    model = FallbackModel([FakeModel([ModelResponse(output_text="  ")]), FakeModel(["covered"])])
+    assert model.complete(ModelRequest(messages=[])).output_text == "covered"
+
+
+def test_the_last_models_empty_answer_is_returned_as_is():
+    model = FallbackModel([FakeModel([""]), FakeModel([""])])
+    assert model.complete(ModelRequest(messages=[])).output_text in ("", None)
+
+
+def test_a_tool_call_alone_is_an_answer():
+    from modmex_ai.models import ToolCall
+
+    call = ModelResponse(tool_calls=[ToolCall(tool_call_id="c", name="lookup", arguments={})])
+    model = FallbackModel([FakeModel([call]), FakeModel(["never"])])
+    assert model.complete(ModelRequest(messages=[])).tool_calls[0].name == "lookup"
+
+
+def test_an_empty_stream_goes_to_the_next_model_sync_and_async():
+    def build():
+        empty = ModelStreamEvent.completed(ModelResponse(output_text=None))
+
+        class EmptyStream(FakeModel):
+            def stream(self, request):
+                yield empty
+
+            async def astream(self, request):
+                yield empty
+
+        return FallbackModel([EmptyStream([]), FakeModel(["covered"])])
+
+    assert list(build().stream(ModelRequest(messages=[])))[-1].output_text == "covered"
+
+    async def run():
+        return [event async for event in build().astream(ModelRequest(messages=[]))]
+
+    assert _asyncio.run(run())[-1].output_text == "covered"
+
+
+@pytest.mark.parametrize("bug", [TypeError("bad call"), AttributeError("no such field")])
+def test_a_programming_error_is_raised_not_hidden_by_the_next_model(bug):
+    class Buggy(FakeModel):
+        def complete(self, request):
+            raise bug
+
+    second = FakeModel(["would hide it"])
+    with pytest.raises(type(bug)):
+        FallbackModel([Buggy([]), second]).complete(ModelRequest(messages=[]))
+    assert second.requests == []
+
+
+def test_attempt_timeout_caps_each_models_own_timeout():
+    first, second = _Recording([ModelResponse(output_text="")]), _Recording(["ok"])
+    model = FallbackModel([first, second], attempt_timeout=20)
+
+    model.complete(ModelRequest(messages=[], settings=ModelSettings(timeout=60, max_tokens=5)))
+
+    assert first.timeouts == [20] and second.timeouts == [20]
+
+
+def test_attempt_timeout_keeps_a_shorter_timeout_and_sets_one_when_none_is_given():
+    shorter, unset = _Recording(["a"]), _Recording(["b"])
+    FallbackModel([shorter], attempt_timeout=20).complete(ModelRequest(messages=[], settings=ModelSettings(timeout=5)))
+    FallbackModel([unset], attempt_timeout=20).complete(ModelRequest(messages=[]))
+    assert shorter.timeouts == [5] and unset.timeouts == [20]
+    with pytest.raises(ValueError):
+        FallbackModel([unset], attempt_timeout=0)

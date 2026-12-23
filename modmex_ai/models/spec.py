@@ -39,14 +39,51 @@ def parse(spec: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def model_from(spec: str, **options: Any) -> ModelClient:
-    """The model client for ``spec``; ``options`` (http_client, base_url…) go to each client."""
+def model_from(
+    spec: str,
+    *,
+    retries: int | None = None,
+    attempt_timeout: float | None = None,
+    **options: Any,
+) -> ModelClient:
+    """The model client for ``spec``; ``options`` (http_client, base_url…) go to each client.
+
+    ``retries`` sets how many times each client retries a failed request on its
+    own transport (in a fallback list, ``retries=0`` or ``1`` hands a failing
+    provider's work to the next one sooner). ``attempt_timeout`` caps each model's
+    request timeout in a fallback list (see :class:`FallbackModel`).
+    """
     pairs = parse(spec)
     if len(pairs) > 1:
-        available = [pair for pair in pairs if not KEYS.get(pair[0]) or os.environ.get(KEYS[pair[0]])]
+        available = [pair for pair in pairs if has_key(pair[0])]
         pairs = available or pairs
     models = [_client(provider, model, options) for provider, model in pairs]
-    return models[0] if len(models) == 1 else FallbackModel(models, name=spec)
+    if retries is not None:
+        if not isinstance(retries, int) or retries < 0:
+            raise ValueError("retries must be a non-negative integer")
+        for model in models:
+            _limit_retries(model, retries)
+    if len(models) == 1:
+        return models[0]
+    return FallbackModel(models, name=spec, attempt_timeout=attempt_timeout)
+
+
+def has_key(provider: str) -> bool:
+    """Whether ``provider`` can authenticate from the environment (Bedrock always can)."""
+    return not KEYS.get(provider) or bool(os.environ.get(KEYS[provider]))
+
+
+def _limit_retries(model: ModelClient, retries: int) -> None:
+    # Only the transports the client created: one passed in keeps its own policy.
+    for name in ("http_client", "async_http_client"):
+        if name == "http_client" and not getattr(model, "_owns_http_client", False):
+            continue
+        if name == "async_http_client" and not getattr(model, "_owns_async_http_client", False):
+            continue
+        transport = getattr(model, name, None)
+        retry = getattr(transport, "retry", None)
+        if retry is not None:
+            retry.attempts = retries
 
 
 def _client(provider: str, model: str, options: dict[str, Any]) -> ModelClient:

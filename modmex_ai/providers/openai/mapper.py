@@ -854,6 +854,9 @@ def _usage_from_payload(payload: dict[str, Any]) -> Usage:
             _nested_int(raw, "output_tokens_details", "reasoning_tokens")
             or _nested_int(raw, "completion_tokens_details", "reasoning_tokens")
         ),
+        # Audio models (gpt-audio on Chat Completions) count their audio apart.
+        audio_input_tokens=_nested_int(raw, "prompt_tokens_details", "audio_tokens"),
+        audio_output_tokens=_nested_int(raw, "completion_tokens_details", "audio_tokens"),
         details={"raw": raw} if raw else {},
     )
 

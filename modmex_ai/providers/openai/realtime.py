@@ -19,6 +19,7 @@ from modmex_ai.errors import (
     UnknownToolError,
 )
 from modmex_ai.models import ToolCall, Usage
+from modmex_ai.models.usage import model_key
 from modmex_ai.realtime import RealtimeEvent, RealtimeSession, RealtimeTransport
 from modmex_ai.schemas import dumps
 from modmex_ai.tools import ToolExecutor
@@ -225,7 +226,7 @@ class OpenAIRealtimeSession(RealtimeSession):
                 await self._execute_function_call(tool_call)
         if event.type == "response.done":
             response = event.data.get("response", {})
-            self.usage.add(_usage_from_response(response))
+            self.usage.add(_usage_from_response(response), model=model_key("openai", self.config.model))
             self.context.trace.add("realtime_response", self.current_agent.name)
             if self._continue_after_response:
                 self._continue_after_response = False
@@ -458,6 +459,12 @@ def _usage_from_response(response: Any) -> Usage:
             output_details.get("reasoning_tokens", 0) or 0
             if isinstance(output_details, dict)
             else 0
+        ),
+        audio_input_tokens=(
+            input_details.get("audio_tokens", 0) or 0 if isinstance(input_details, dict) else 0
+        ),
+        audio_output_tokens=(
+            output_details.get("audio_tokens", 0) or 0 if isinstance(output_details, dict) else 0
         ),
         details={"raw": usage},
     )

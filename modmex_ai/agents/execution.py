@@ -20,6 +20,7 @@ from modmex_ai.models import (
     ToolCall,
     Usage,
 )
+from modmex_ai.models.usage import model_key
 from modmex_ai.sessions import SessionItem
 from modmex_ai.tools import ToolExecutor, ToolResult
 
@@ -96,6 +97,7 @@ class AgentExecution:
         if len(set(selected)) != len(selected) or not set(selected).issubset(names):
             raise ValueError("tool_selector returned duplicate or unregistered names")
         self.available_names = set(selected)
+        self.executor.available = self.available_names
         schemas = [
             schema
             for schema in self.tool_schemas
@@ -196,7 +198,7 @@ class AgentExecution:
                 self.provider_state = incoming
         if self.provider_state and self.provider_state.has_remote_state:
             self.pending_messages.clear()
-        self.usage.add(response.usage)
+        self.usage.add(response.usage, model=model_key(response.provider, response.model))
         self.context.trace.add(
             "model_response",
             self.agent.name,
@@ -276,12 +278,17 @@ class AgentExecution:
         unavailable = [
             call.name for call in tool_calls if call.name not in self.available_names
         ]
-        if unavailable:
+        # With "return_error" such a call reaches the executor, which answers
+        # unknown_tool instead of running it, and the model can pick again.
+        if unavailable and self.agent.tool_error_policy == "raise":
             raise UnknownToolError(
                 "Model requested a tool not available for this inference"
             )
         handoff_calls = [
-            call for call in tool_calls if find_handoff(call, self.agent.handoffs)
+            call
+            for call in tool_calls
+            if call.name in self.available_names
+            and find_handoff(call, self.agent.handoffs)
         ]
         if handoff_calls and len(tool_calls) != 1:
             raise ValueError("A handoff must be the sole tool call in a model response")
@@ -300,10 +307,8 @@ class AgentExecution:
                     f"Agent {self.agent.name!r} exceeded max_tool_calls"
                 )
             self.executor.spent = True
-        for tool_call in tool_calls:
+        for tool_call in handoff_calls:
             handoff = find_handoff(tool_call, self.agent.handoffs)
-            if handoff is None:
-                continue
             if (
                 handoff.input_filter is not None
                 and self.provider_state

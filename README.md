@@ -103,6 +103,44 @@ options (`http_client`, `base_url`, `api_key`…) go to every client. Each provi
 ignores the other providers' settings, so one `ModelSettings(openai=…, anthropic=…)`
 serves any of them and a mixed fallback list.
 
+In a fallback list, a model that fails or answers with neither text nor a tool
+call hands the request to the next one (the last model's empty answer is
+returned as is). A programming error (`TypeError`, `AttributeError`…) and a spent
+execution budget are raised instead of being covered. Two options make a dead
+provider hand over sooner:
+
+```python
+model = model_from(
+    "openai:gpt-5.6-terra,anthropic:claude-sonnet-5-5",
+    retries=1,           # each client retries a failed request once on its own transport
+    attempt_timeout=30,  # each model gets at most 30 s, leaving time for the next one
+)
+```
+
+`retries` changes only the transports the clients create; an `http_client` you
+pass keeps its own policy.
+
+## Usage and cost
+
+`result.usage` adds up every model call of a run. `input_tokens` counts all
+input; `cached_input_tokens` (cache reads), `cache_write_input_tokens` (Anthropic
+and Bedrock cache writes, billed above plain input) and `audio_input_tokens` say
+how many of them were of each kind. `output_tokens` likewise includes
+`reasoning_output_tokens` and `audio_output_tokens`.
+
+`usage.by_model` splits the run by the model that answered, keyed like
+`model_from` (`"anthropic:claude-sonnet-5-5"`), so a run a FallbackModel served
+with two models is priced per model:
+
+```python
+for key, used in result.usage.by_model.items():
+    provider, _, model = key.partition(":")
+    plain_input = (used.input_tokens - used.cached_input_tokens
+                   - used.cache_write_input_tokens - used.audio_input_tokens)
+```
+
+The library keeps no prices: units only.
+
 ## Anthropic (Claude)
 
 `AnthropicMessagesModel` calls `POST /v1/messages` through the same
@@ -148,7 +186,7 @@ How the provider-neutral contracts map to the Messages API:
 | `ModelSettings.reasoning_effort` | `output_config.effort` |
 | `ModelSettings.max_tokens` | `max_tokens` (defaults: 16000, or 64000 when streaming) |
 | `ModelSettings.parallel_tool_calls=False` | `tool_choice: {type: "auto", disable_parallel_tool_use: true}` |
-| `Usage.input_tokens` / `cached_input_tokens` | uncached + cache read + cache write / cache read |
+| `Usage.input_tokens` / `cached_input_tokens` / `cache_write_input_tokens` | uncached + cache read + cache write / cache read / cache write |
 | `stop_reason: "refusal"` | raises `ModelRefusalError` (so a `FallbackModel` moves on) |
 
 Notes:
@@ -627,7 +665,64 @@ integration are provided by `modmex-lambda`.
 
 Async agent runs and `MCPClientManager` connect to MCP servers concurrently.
 Each connection caches its tool catalog. Discovery and cursor pagination within
-one server stay ordered.
+one server stay ordered. Concurrent `connect()` calls on one connection share a
+single discovery.
+
+### IAM-signed servers and a catalog that expires
+
+An MCP server behind API Gateway with IAM auth (as `modmex-lambda` deploys it)
+takes `auth=AwsSigV4(service="execute-api")`: each request body is encoded once
+and those exact bytes are signed and sent, so a non-ASCII argument never breaks
+the signature. Credentials come from the execution role (botocore's chain).
+
+```python
+from modmex_ai import MCPClientConnection
+from modmex_ai.aws import AwsSigV4
+
+loads = MCPClientConnection(
+    "https://api.example.com/loads/mcp",
+    auth=AwsSigV4(service="execute-api"),  # region from AWS_REGION
+    tools_ttl=300,                          # list the tools again after 5 minutes
+)
+```
+
+Keep the connection at module scope in a Lambda: it reconnects on each new event
+loop. With `tools_ttl`, an agent's run after that many seconds lists the tools
+again, so a server deployed with new tools is seen without a cold start; if that
+listing fails, the cached tools keep serving.
+
+### Namespaced and filtered tools
+
+Two servers that both list `search` cannot share an agent as they are: the
+agent refuses duplicate tool names. Give each connection a `prefix`:
+
+```python
+crm = MCPClientConnection("https://crm.example.com/mcp", prefix="crm")
+billing = MCPClientConnection(
+    "https://billing.example.com/mcp",
+    prefix="billing",
+    exclude=["delete_invoice"],  # the server's own names, without the prefix
+)
+agent = Agent(name="support", instructions="...", model=model, mcp_clients=[crm, billing])
+# The model sees crm__search and billing__search; each server is still called with search.
+```
+
+The prefix exists only between modmex-ai and the model: `tools/call` always
+carries the server's own name (`RemoteTool.remote_name`), and the server never
+sees the prefix. `separator` (default `__`) joins the two. Providers accept only
+letters, digits, `_` and `-` in a tool name, at most 64 characters, so `prefix`
+and `separator` are checked when the connection is built and the full name when
+the tools are listed. A prefix that says what the server is (`crm`, `billing`)
+helps the model choose; one like `s1` does not.
+
+`include` keeps only the listed tools and `exclude` drops the listed ones, by the
+server's names. Both apply to every listing, `tools_ttl` refreshes included; an
+included name the server does not list is logged as a warning.
+
+Turning on a prefix renames the tools the model sees. A conversation whose
+history still calls `search` may lead the model to call it again: with
+`tool_error_policy="return_error"` it is told `code: "unknown_tool"` (with the
+names it can use) and picks again, rather than the run ending.
 
 Set `Agent(..., parallel_tool_calls=True)` to execute the tool calls returned in
 one model response concurrently in `run_async` and `arun_stream`. The default is
@@ -666,7 +761,18 @@ except RunTimeoutError:
 `return_error` converts ToolExecutionError/ToolValidationError into sanitized function
 outputs with `ok: false`, an error code, and `retryable: false`. The model can then
 respond without exposing internal exception text. There are no automatic tool retries.
-Approvals, remote MCP requests for human input, guardrail blocks, cancellation, unknown tools and execution deadlines still
+
+A tool can have its own time limit, so one slow call does not use up the whole
+run's budget: `@tool(timeout=5)`, or `MCPClientConnection(url, tool_timeout=5)`
+for every tool of an MCP server. Past it the run gets `ToolTimeoutError`; with
+`return_error` the model gets `code: "tool_timeout"` and answers. An async tool is
+cancelled. A synchronous one runs in a daemon thread that cannot be stopped and
+may still finish its work, so treat a timed-out write as unconfirmed.
+A call to a tool the model was not offered (a name it made up, one a server
+renamed or removed, or one `tool_selector` left out this turn) is not run: with
+`return_error` the model gets `code: "unknown_tool"` and the names it can use, and
+picks again; with `raise` the run ends with `UnknownToolError`, as before.
+Approvals, remote MCP requests for human input, guardrail blocks, cancellation and execution deadlines still
 propagate. With recovery enabled, remote MCP tools use their buffered call path even
 in agent streaming; model streaming remains available, but MCP progress is not emitted.
 
@@ -847,8 +953,9 @@ and prevent double resume; modmex-ai does not guarantee exactly-once external wr
 
 Agent(tool_selector=...) optionally accepts a synchronous callback `(run_context, names)`
 returning available tool/handoff names before each inference. Only registered names are
-accepted, original schema order stays stable, and calls to unavailable tools are rejected
-before execution. No selector means all registered tools remain available. Availability
+accepted, original schema order stays stable, and calls to unavailable tools are never
+executed: they raise `UnknownToolError`, or with `tool_error_policy="return_error"` the
+model is told `unknown_tool`. No selector means all registered tools remain available. Availability
 is also checked before an approved tool is resumed; backend authorization remains mandatory.
 Use conservative selection, since changing the schema prefix can reduce cache reuse.
 Tool schemas are built once per execution, not fetched/rebuilt on every inference.
