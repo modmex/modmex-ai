@@ -103,6 +103,27 @@ options (`http_client`, `base_url`, `api_key`…) go to every client. Each provi
 ignores the other providers' settings, so one `ModelSettings(openai=…, anthropic=…)`
 serves any of them and a mixed fallback list.
 
+## Usage and cost
+
+`result.usage` adds up every model call of a run. `input_tokens` counts all
+input; `cached_input_tokens` (cache reads), `cache_write_input_tokens` (Anthropic
+and Bedrock cache writes, billed above plain input) and `audio_input_tokens` say
+how many of them were of each kind. `output_tokens` likewise includes
+`reasoning_output_tokens` and `audio_output_tokens`.
+
+`usage.by_model` splits the run by the model that answered, keyed like
+`model_from` (`"anthropic:claude-sonnet-5-5"`), so a run a FallbackModel served
+with two models is priced per model:
+
+```python
+for key, used in result.usage.by_model.items():
+    provider, _, model = key.partition(":")
+    plain_input = (used.input_tokens - used.cached_input_tokens
+                   - used.cache_write_input_tokens - used.audio_input_tokens)
+```
+
+The library keeps no prices: units only.
+
 ## Anthropic (Claude)
 
 `AnthropicMessagesModel` calls `POST /v1/messages` through the same
@@ -148,7 +169,7 @@ How the provider-neutral contracts map to the Messages API:
 | `ModelSettings.reasoning_effort` | `output_config.effort` |
 | `ModelSettings.max_tokens` | `max_tokens` (defaults: 16000, or 64000 when streaming) |
 | `ModelSettings.parallel_tool_calls=False` | `tool_choice: {type: "auto", disable_parallel_tool_use: true}` |
-| `Usage.input_tokens` / `cached_input_tokens` | uncached + cache read + cache write / cache read |
+| `Usage.input_tokens` / `cached_input_tokens` / `cache_write_input_tokens` | uncached + cache read + cache write / cache read / cache write |
 | `stop_reason: "refusal"` | raises `ModelRefusalError` (so a `FallbackModel` moves on) |
 
 Notes:

@@ -715,6 +715,7 @@ def _usage_from_payload(raw: dict[str, Any]) -> Usage:
         output_tokens=output_tokens,
         total_tokens=input_tokens + output_tokens,
         cached_input_tokens=cache_read,
+        cache_write_input_tokens=cache_write,
         details={"raw": raw} if raw else {},
     )
 

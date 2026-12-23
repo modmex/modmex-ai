@@ -44,6 +44,7 @@ _EXPORTS: dict[str, str] = {
     'ProviderState': 'modmex_ai.models',
     'ToolCall': 'modmex_ai.models',
     'Usage': 'modmex_ai.models',
+    'UsageCounts': 'modmex_ai.models',
     'BinaryData': 'modmex_ai.messages',
     'ContentInput': 'modmex_ai.messages',
     'FileInput': 'modmex_ai.messages',
@@ -207,6 +208,7 @@ __all__ = [
     "ToolInputGuardrail",
     "ToolOutputGuardrail",
     "Usage",
+    "UsageCounts",
     "ChainedVoiceSession",
     "CallableSpeechToTextProvider",
     "CallableTextToSpeechProvider",
@@ -291,6 +293,7 @@ if TYPE_CHECKING:  # static analysis and IDE completion see the real symbols
         ProviderState,
         ToolCall,
         Usage,
+        UsageCounts,
     )
     from modmex_ai.messages import (
         BinaryData,

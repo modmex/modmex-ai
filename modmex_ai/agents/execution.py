@@ -20,6 +20,7 @@ from modmex_ai.models import (
     ToolCall,
     Usage,
 )
+from modmex_ai.models.usage import model_key
 from modmex_ai.sessions import SessionItem
 from modmex_ai.tools import ToolExecutor, ToolResult
 
@@ -196,7 +197,7 @@ class AgentExecution:
                 self.provider_state = incoming
         if self.provider_state and self.provider_state.has_remote_state:
             self.pending_messages.clear()
-        self.usage.add(response.usage)
+        self.usage.add(response.usage, model=model_key(response.provider, response.model))
         self.context.trace.add(
             "model_response",
             self.agent.name,

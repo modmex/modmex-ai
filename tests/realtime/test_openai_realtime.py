@@ -197,8 +197,8 @@ def test_openai_realtime_collects_response_usage_and_sip_omits_model_update():
                     "input_tokens": 12,
                     "output_tokens": 8,
                     "total_tokens": 20,
-                    "input_token_details": {"cached_tokens": 3},
-                    "output_token_details": {"reasoning_tokens": 2},
+                    "input_token_details": {"cached_tokens": 3, "audio_tokens": 9},
+                    "output_token_details": {"reasoning_tokens": 2, "audio_tokens": 5},
                 }
             },
         }])
@@ -212,19 +212,26 @@ def test_openai_realtime_collects_response_usage_and_sip_omits_model_update():
         await session.handle(await session.receive())
 
         assert "model" not in transport.sent[0]["session"]
-        assert session.usage.model_dump() == {
+        counts = {
             "input_tokens": 12,
             "output_tokens": 8,
             "total_tokens": 20,
             "cached_input_tokens": 3,
+            "cache_write_input_tokens": 0,
             "reasoning_output_tokens": 2,
+            "audio_input_tokens": 9,
+            "audio_output_tokens": 5,
+        }
+        assert session.usage.model_dump() == {
+            **counts,
             "details": {"raw_items": [{
                 "input_tokens": 12,
                 "output_tokens": 8,
                 "total_tokens": 20,
-                "input_token_details": {"cached_tokens": 3},
-                "output_token_details": {"reasoning_tokens": 2},
+                "input_token_details": {"cached_tokens": 3, "audio_tokens": 9},
+                "output_token_details": {"reasoning_tokens": 2, "audio_tokens": 5},
             }]},
+            "by_model": {"openai:gpt-realtime-2.1": counts},
         }
 
     asyncio.run(run())
