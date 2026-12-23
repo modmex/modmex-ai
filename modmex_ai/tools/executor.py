@@ -15,14 +15,17 @@ class ToolExecutor:
         # Set once the run spent its tool calls: none runs any more, each is answered with that.
         self.spent = False
         self.tools = {tool.name: tool for tool in tools}
+        #: Names offered to the model for the current inference (None: all of them).
+        #: A call to another name is not run, even if the tool exists.
+        self.available: set[str] | None = None
 
     def schemas(self) -> list[dict]:
         return [tool.schema() for tool in self.tools.values()]
 
     def execute(self, tool_call: ToolCall, *, context: object = None) -> ToolResult:
-        tool = self.tools.get(tool_call.name)
+        tool = self._resolve(tool_call)
         if tool is None:
-            raise UnknownToolError(f"Unknown tool: {tool_call.name}")
+            return self._unknown(tool_call)
         if self.spent:
             return self._not_run(tool_call)
         remaining_seconds()
@@ -56,9 +59,9 @@ class ToolExecutor:
         *,
         context: object = None,
     ) -> ToolResult:
-        tool = self.tools.get(tool_call.name)
+        tool = self._resolve(tool_call)
         if tool is None:
-            raise UnknownToolError(f"Unknown tool: {tool_call.name}")
+            return self._unknown(tool_call)
         if self.spent:
             return self._not_run(tool_call)
         remaining_seconds()
@@ -82,6 +85,30 @@ class ToolExecutor:
         finally:
             _current_tool_call_id.reset(token)
             self._trace(context, tool_call, started, outcome)
+
+    def _resolve(self, call: ToolCall) -> Tool | None:
+        if self.available is not None and call.name not in self.available:
+            return None
+        return self.tools.get(call.name)
+
+    def _unknown(self, call: ToolCall) -> ToolResult:
+        """A call to a name the model was not offered (renamed, removed, or
+        made up): with "return_error" the model is told, so it can pick again."""
+        if self.error_policy == "raise":
+            raise UnknownToolError(f"Unknown tool: {call.name}")
+        names = sorted(self.available if self.available is not None else self.tools)
+        message = (
+            f"Not run: there is no tool named {call.name!r}. "
+            "Use one of the tools you were given."
+        )
+        error = {"code": "unknown_tool", "retryable": False, "message": message}
+        if len(names) <= 50:
+            error["available_tools"] = names
+        return ToolResult(
+            tool_call_id=call.tool_call_id,
+            name=call.name,
+            output={"ok": False, "error": error},
+        )
 
     @staticmethod
     def _not_run(call: ToolCall) -> ToolResult:

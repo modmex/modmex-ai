@@ -8,12 +8,37 @@ from modmex_ai.tools.tool import Tool
 
 
 class RemoteTool(Tool):
-    def __init__(self, client: Any, definition: dict[str, Any]) -> None:
+    """A tool an MCP server lists.
+
+    ``name`` is what the model sees and calls; ``remote_name`` is the server's
+    own name, the one every ``tools/call`` sends. They differ only when a
+    connection adds a ``prefix``.
+    """
+
+    def __init__(
+        self,
+        client: Any,
+        definition: dict[str, Any],
+        *,
+        name: str | None = None,
+    ) -> None:
         self.client = client
         self.definition = definition
+        self.remote_name: str = definition["name"]
+        remote_name = self.remote_name
         async def invoke(**arguments: Any) -> Any:
-            return await client.call_tool(definition["name"], arguments, input_schema=definition.get("inputSchema"))
-        super().__init__(invoke, name=definition["name"], description=definition.get("description", ""))
+            return await client.call_tool(remote_name, arguments, input_schema=definition.get("inputSchema"))
+        super().__init__(invoke, name=name or remote_name, description=definition.get("description", ""))
+
+    def renamed(self, name: str) -> "RemoteTool":
+        """The same server tool, offered to the model as ``name``."""
+        tool = RemoteTool(self.client, self.definition, name=name)
+        tool.timeout = self.timeout
+        tool.requires_approval = self.requires_approval
+        tool.approval_reason = self.approval_reason
+        tool.input_guardrails = list(self.input_guardrails)
+        tool.output_guardrails = list(self.output_guardrails)
+        return tool
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -36,7 +61,7 @@ class RemoteTool(Tool):
             import json
             arguments = json.loads(arguments or "{}")
         async for event in self.client.stream_tool_call(
-            self.name,
+            self.remote_name,
             arguments,
             input_schema=self.definition.get("inputSchema"),
         ):

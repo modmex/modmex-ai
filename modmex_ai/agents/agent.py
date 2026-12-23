@@ -467,7 +467,11 @@ class Agent:
                 elif name in attached:
                     self.tools[existing] = remote_tool
                 else:
-                    raise ValueError(f"Duplicate tool name from MCP client: {name}")
+                    raise ValueError(
+                        f"Duplicate tool name from MCP client: {name}; give the "
+                        "connection a prefix (MCPClientConnection(url, prefix=...)) "
+                        "to namespace its tools"
+                    )
             attached.clear()
             attached.update(current)
 

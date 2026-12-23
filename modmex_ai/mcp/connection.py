@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from modmex_ai.http.async_client import AsyncHttpClient
 from modmex_ai.mcp.client import MCPClient
@@ -15,6 +16,10 @@ if TYPE_CHECKING:
     import asyncio
 
 logger = logging.getLogger(__name__)
+
+# What OpenAI, Anthropic and Bedrock all accept as a tool name.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_NAME_PART = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class MCPClientConnection:
@@ -30,6 +35,16 @@ class MCPClientConnection:
 
     ``auth`` signs each request (see :class:`MCPClient`), e.g.
     ``AwsSigV4(service="execute-api")`` for an API Gateway with IAM auth.
+
+    ``prefix`` namespaces this server's tools for the model: with
+    ``prefix="crm"`` the server's ``search`` is offered as ``crm__search``
+    (``separator`` joins them), while the server is still called with
+    ``search``. Use it when two servers, or a server and a local tool, share a
+    name. The full name must fit what every provider accepts (letters, digits,
+    ``_`` and ``-``, at most 64), or connecting fails.
+
+    ``include`` keeps only the listed tools and ``exclude`` drops the listed
+    ones. Both take the server's own names, without the prefix.
     """
 
     def __init__(
@@ -43,6 +58,10 @@ class MCPClientConnection:
         auth: Any = None,
         tools_ttl: float | None = None,
         tool_timeout: float | None = None,
+        prefix: str | None = None,
+        separator: str = "__",
+        include: Iterable[str] | None = None,
+        exclude: Iterable[str] | None = None,
     ) -> None:
         if client is not None and url_or_client is not None:
             raise ValueError("Provide either url_or_client or client, not both")
@@ -73,6 +92,16 @@ class MCPClientConnection:
             raise ValueError("tool_timeout must be positive")
         #: Seconds each of this server's tool calls may take (see Tool.timeout).
         self.tool_timeout = tool_timeout
+        if prefix is not None and not _NAME_PART.fullmatch(prefix):
+            raise ValueError("prefix may only hold letters, digits, '_' and '-'")
+        if not _NAME_PART.fullmatch(separator):
+            raise ValueError("separator may only hold letters, digits, '_' and '-'")
+        if isinstance(include, str) or isinstance(exclude, str):
+            raise TypeError("include and exclude take a list of tool names")
+        self.prefix = prefix
+        self.separator = separator
+        self.include = frozenset(include) if include is not None else None
+        self.exclude = frozenset(exclude or ())
         self._listed_at: float | None = None
         self._tools: list[RemoteTool] | None = None
         self._connected = False
@@ -131,7 +160,7 @@ class MCPClientConnection:
     async def _discover(self, generation: int) -> None:
         if self.discover_on_connect:
             await self.client.discover()
-        tools = self._timed(await self.client.list_tools())
+        tools = self._shape(await self.client.list_tools())
         if generation == self._generation:
             self._tools = tools
             self._listed_at = monotonic()
@@ -141,15 +170,40 @@ class MCPClientConnection:
         if not self._connected:
             await self.connect()
         else:
-            self._tools = self._timed(await self.client.list_tools())
+            self._tools = self._shape(await self.client.list_tools())
             self._listed_at = monotonic()
         return self.tools
 
-    def _timed(self, tools: list[RemoteTool]) -> list[RemoteTool]:
-        if self.tool_timeout is not None:
-            for remote in tools:
+    def model_name(self, remote_name: str) -> str:
+        """The name the model sees for the server's tool ``remote_name``."""
+        if self.prefix is None:
+            return remote_name
+        return f"{self.prefix}{self.separator}{remote_name}"
+
+    def _shape(self, tools: list[RemoteTool]) -> list[RemoteTool]:
+        """Filter, namespace and time the catalog the server listed."""
+        listed = {tool.remote_name for tool in tools}
+        if self.include is not None and (missing := self.include - listed):
+            logger.warning("MCP %s does not list included tools: %s", self.client.url, ", ".join(sorted(missing)))
+        shaped = []
+        for remote in tools:
+            if self.include is not None and remote.remote_name not in self.include:
+                continue
+            if remote.remote_name in self.exclude:
+                continue
+            if self.prefix is not None:
+                name = self.model_name(remote.remote_name)
+                if not _TOOL_NAME.fullmatch(name):
+                    raise ValueError(
+                        f"MCP tool {remote.remote_name!r} would be offered as {name!r}, "
+                        "which providers reject: a tool name holds only letters, "
+                        "digits, '_' and '-', at most 64; use a shorter prefix"
+                    )
+                remote = remote.renamed(name)
+            if self.tool_timeout is not None:
                 remote.timeout = self.tool_timeout
-        return tools
+            shaped.append(remote)
+        return shaped
 
     def invalidate_tools_cache(self) -> None:
         self._generation += 1

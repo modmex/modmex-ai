@@ -691,6 +691,39 @@ loop. With `tools_ttl`, an agent's run after that many seconds lists the tools
 again, so a server deployed with new tools is seen without a cold start; if that
 listing fails, the cached tools keep serving.
 
+### Namespaced and filtered tools
+
+Two servers that both list `search` cannot share an agent as they are: the
+agent refuses duplicate tool names. Give each connection a `prefix`:
+
+```python
+crm = MCPClientConnection("https://crm.example.com/mcp", prefix="crm")
+billing = MCPClientConnection(
+    "https://billing.example.com/mcp",
+    prefix="billing",
+    exclude=["delete_invoice"],  # the server's own names, without the prefix
+)
+agent = Agent(name="support", instructions="...", model=model, mcp_clients=[crm, billing])
+# The model sees crm__search and billing__search; each server is still called with search.
+```
+
+The prefix exists only between modmex-ai and the model: `tools/call` always
+carries the server's own name (`RemoteTool.remote_name`), and the server never
+sees the prefix. `separator` (default `__`) joins the two. Providers accept only
+letters, digits, `_` and `-` in a tool name, at most 64 characters, so `prefix`
+and `separator` are checked when the connection is built and the full name when
+the tools are listed. A prefix that says what the server is (`crm`, `billing`)
+helps the model choose; one like `s1` does not.
+
+`include` keeps only the listed tools and `exclude` drops the listed ones, by the
+server's names. Both apply to every listing, `tools_ttl` refreshes included; an
+included name the server does not list is logged as a warning.
+
+Turning on a prefix renames the tools the model sees. A conversation whose
+history still calls `search` may lead the model to call it again: with
+`tool_error_policy="return_error"` it is told `code: "unknown_tool"` (with the
+names it can use) and picks again, rather than the run ending.
+
 Set `Agent(..., parallel_tool_calls=True)` to execute the tool calls returned in
 one model response concurrently in `run_async` and `arun_stream`. The default is
 `False`. Enable this for independent async tools, including MCP calls; synchronous
@@ -735,7 +768,11 @@ for every tool of an MCP server. Past it the run gets `ToolTimeoutError`; with
 `return_error` the model gets `code: "tool_timeout"` and answers. An async tool is
 cancelled. A synchronous one runs in a daemon thread that cannot be stopped and
 may still finish its work, so treat a timed-out write as unconfirmed.
-Approvals, remote MCP requests for human input, guardrail blocks, cancellation, unknown tools and execution deadlines still
+A call to a tool the model was not offered (a name it made up, one a server
+renamed or removed, or one `tool_selector` left out this turn) is not run: with
+`return_error` the model gets `code: "unknown_tool"` and the names it can use, and
+picks again; with `raise` the run ends with `UnknownToolError`, as before.
+Approvals, remote MCP requests for human input, guardrail blocks, cancellation and execution deadlines still
 propagate. With recovery enabled, remote MCP tools use their buffered call path even
 in agent streaming; model streaming remains available, but MCP progress is not emitted.
 
@@ -916,8 +953,9 @@ and prevent double resume; modmex-ai does not guarantee exactly-once external wr
 
 Agent(tool_selector=...) optionally accepts a synchronous callback `(run_context, names)`
 returning available tool/handoff names before each inference. Only registered names are
-accepted, original schema order stays stable, and calls to unavailable tools are rejected
-before execution. No selector means all registered tools remain available. Availability
+accepted, original schema order stays stable, and calls to unavailable tools are never
+executed: they raise `UnknownToolError`, or with `tool_error_policy="return_error"` the
+model is told `unknown_tool`. No selector means all registered tools remain available. Availability
 is also checked before an approved tool is resumed; backend authorization remains mandatory.
 Use conservative selection, since changing the schema prefix can reduce cache reuse.
 Tool schemas are built once per execution, not fetched/rebuilt on every inference.
