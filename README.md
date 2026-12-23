@@ -103,6 +103,23 @@ options (`http_client`, `base_url`, `api_key`…) go to every client. Each provi
 ignores the other providers' settings, so one `ModelSettings(openai=…, anthropic=…)`
 serves any of them and a mixed fallback list.
 
+In a fallback list, a model that fails or answers with neither text nor a tool
+call hands the request to the next one (the last model's empty answer is
+returned as is). A programming error (`TypeError`, `AttributeError`…) and a spent
+execution budget are raised instead of being covered. Two options make a dead
+provider hand over sooner:
+
+```python
+model = model_from(
+    "openai:gpt-5.6-terra,anthropic:claude-sonnet-5-5",
+    retries=1,           # each client retries a failed request once on its own transport
+    attempt_timeout=30,  # each model gets at most 30 s, leaving time for the next one
+)
+```
+
+`retries` changes only the transports the clients create; an `http_client` you
+pass keeps its own policy.
+
 ## Usage and cost
 
 `result.usage` adds up every model call of a run. `input_tokens` counts all

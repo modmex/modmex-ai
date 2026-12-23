@@ -37,3 +37,18 @@ def test_options_reach_the_client():
 def test_bad_names_say_how_to_write_them(spec):
     with pytest.raises(ValueError):
         parse(spec)
+
+
+def test_retries_limit_each_clients_own_transports_only():
+    from modmex_ai.http import HttpClient
+
+    both = model_from("anthropic:claude-sonnet-5-5,openai:gpt-5.6-terra", retries=0, attempt_timeout=15)
+    assert [model.http_client.retry.attempts for model in both.models] == [0, 0]
+    assert all(m.async_http_client is None or m.async_http_client.retry.attempts == 0 for m in both.models)
+    assert both.attempt_timeout == 15
+
+    mine = HttpClient()
+    kept = model_from("openai:gpt-5.6-terra", retries=0, http_client=mine)
+    assert kept.http_client is mine and mine.retry.attempts == 2
+    with pytest.raises(ValueError):
+        model_from("openai:gpt-5.6-terra", retries=-1)
