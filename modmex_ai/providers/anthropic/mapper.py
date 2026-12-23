@@ -21,7 +21,7 @@ from collections.abc import AsyncIterable, Iterable
 from copy import deepcopy
 from typing import Any
 
-from modmex_ai.errors import ModelRefusalError, ProviderError
+from modmex_ai.errors import IncompleteResponseError, ModelRefusalError, ProviderError
 from modmex_ai.messages import FileInput, ImageInput, Message, TextInput
 from modmex_ai.models import (
     ModelRequest,
@@ -751,10 +751,13 @@ class _StreamAccumulator:
         self.message: dict[str, Any] = {}
         self.blocks: dict[int, dict[str, Any]] = {}
         self.partial_json: dict[int, str] = {}
+        self.stopped = False
 
     def feed(self, event: dict[str, Any]) -> list[ModelStreamEvent]:
         event_type = event.get("type")
-        if event_type == "message_start":
+        if event_type == "message_stop":
+            self.stopped = True
+        elif event_type == "message_start":
             self.message = dict(event.get("message") or {})
         elif event_type == "content_block_start":
             index = event.get("index", len(self.blocks))
@@ -844,8 +847,16 @@ class _StreamAccumulator:
             ) from exc
 
     def finish(self) -> ModelResponse:
+        # message_delta carries the stop_reason and message_stop closes the stream;
+        # with neither the connection was cut and the content may be too.
+        if not self.stopped and not self.message.get("stop_reason"):
+            raise IncompleteResponseError(
+                "Anthropic stream ended before the message was complete",
+                request_id=self.message.get("id"),
+                headers=self.headers,
+            )
         for index in list(self.partial_json):
-            # A block that never received content_block_stop (truncated stream).
+            # A block that never received content_block_stop.
             self._finish_block(index)
         message = dict(self.message)
         message["content"] = [self.blocks[index] for index in sorted(self.blocks)]

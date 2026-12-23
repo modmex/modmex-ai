@@ -153,7 +153,7 @@ def test_openai_models_translate_sse_streams():
             yield from self.chunks
 
     chat_http = StreamHttp([
-        b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n',
         b'data: [DONE]\n\n',
     ])
     responses_http = StreamHttp([
@@ -185,7 +185,7 @@ def test_openai_models_translate_sse_streams_asynchronously():
 
     async def collect():
         chat_http = AsyncStreamHttp([
-            b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n',
+            b'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n',
             b'data: [DONE]\n\n',
         ])
         responses_http = AsyncStreamHttp([
