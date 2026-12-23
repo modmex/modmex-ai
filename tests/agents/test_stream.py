@@ -29,7 +29,9 @@ def test_agent_stream_yields_text_deltas_then_the_completed_result():
         model=StreamingModel([]),
     ).run_stream("hi"))
 
-    assert [event.text_delta for event in events[:-1]] == ["Hel", "lo"]
+    assert [event.text_delta for event in events if event.type == AgentStreamEventType.TEXT_DELTA] == ["Hel", "lo"]
+    assert events[-2].type == AgentStreamEventType.MESSAGE_COMPLETED
+    assert events[-2].data == {"text": "Hello", "final": True}
     assert events[-1].type == AgentStreamEventType.COMPLETED
     assert events[-1].result.output == "Hello"
 
@@ -80,6 +82,7 @@ def test_agent_arun_stream_uses_native_async_events():
     events = asyncio.run(run())
     assert [event.type for event in events] == [
         AgentStreamEventType.TEXT_DELTA,
+        AgentStreamEventType.MESSAGE_COMPLETED,
         AgentStreamEventType.COMPLETED,
     ]
 
@@ -148,9 +151,10 @@ def test_agent_stream_executes_a_tool_and_emits_tool_events():
         return {"ok": True}
 
     events = list(Agent(name="a", instructions="x", tools=[lookup], model=StreamingModel()).run_stream("go"))
-    assert [event.type for event in events][-3:] == [
+    assert [event.type for event in events][-4:] == [
         AgentStreamEventType.TOOL_CALL_DELTA,
         AgentStreamEventType.TOOL_FINISHED,
+        AgentStreamEventType.MESSAGE_COMPLETED,
         AgentStreamEventType.COMPLETED,
     ]
 

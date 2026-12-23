@@ -643,6 +643,8 @@ class _StreamAccumulator:
                 text_block["text"] = text_block.get("text", "") + reasoning.get("text", "")
                 if reasoning.get("signature"):
                     text_block["signature"] = text_block.get("signature", "") + reasoning["signature"]
+                if reasoning.get("text"):
+                    return [ModelStreamEvent(type=ModelStreamEventType.THINKING_DELTA, text_delta=reasoning["text"], raw=event)]
         return []
 
     def _tool_delta(self, index: int, fragment: str, event: dict[str, Any]) -> ModelStreamEvent:

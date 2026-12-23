@@ -11,6 +11,10 @@ from modmex_ai.models.response import ModelResponse, ToolCall
 class ModelStreamEventType(str, Enum):
     TEXT_DELTA = "text_delta"
     TOOL_CALL_DELTA = "tool_call_delta"
+    # Thinking text the provider returned (in ``text_delta``): never part of the
+    # answer. With Anthropic ``thinking_display="updates"`` it is the short
+    # progress notes the model writes between tool calls.
+    THINKING_DELTA = "thinking_delta"
     COMPLETED = "completed"
 
 

@@ -30,7 +30,11 @@ class AnthropicSettings(BaseModel):
     # 4.7/4.8 need it set to think at all.
     adaptive_thinking: bool = False
     # Visibility of thinking text; the API default on current models is "omitted".
-    thinking_display: Literal["summarized", "omitted"] | None = None
+    # "updates" (beta, added for you) returns only the progress notes the model
+    # writes between tool calls: on Opus 5.5 and Sonnet 5.5 that narration comes
+    # back as thinking blocks, empty under "omitted". They stream as
+    # THINKING_DELTA events, never as answer text.
+    thinking_display: Literal["summarized", "omitted", "updates"] | None = None
     # Server-side refusal fallback: "default" or explicit model ids.
     fallbacks: Literal["default"] | list[str] | None = None
     # Extra ``anthropic-beta`` values.
