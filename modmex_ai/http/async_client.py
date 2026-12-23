@@ -93,6 +93,7 @@ class AsyncHttpClient:
         timeout: float | None = None,
         retry: RetryConfig | None = None,
     ) -> AsyncIterator[bytes]:
+        """Yield a streamed HTTP response as its bytes arrive (``chunk_size`` caps a chunk)."""
         async for response in self._post(
             url,
             headers=headers,
@@ -101,9 +102,11 @@ class AsyncHttpClient:
             stream=True,
             retry=retry,
         ):
-            async for chunk in response.aiter_bytes(chunk_size=chunk_size):
-                if chunk:
-                    yield chunk
+            # aiter_bytes(chunk_size=n) holds bytes back until it has n of them; without
+            # it each chunk comes as received, and only one past chunk_size is split.
+            async for received in response.aiter_bytes():
+                for start in range(0, len(received), chunk_size):
+                    yield received[start : start + chunk_size]
 
     async def _post(
         self,
