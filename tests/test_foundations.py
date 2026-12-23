@@ -127,6 +127,75 @@ def test_flow_suspends_and_resumes_the_same_approved_tool_call():
     assert flow.completed_state(suspended, result).status == FlowStateStatus.COMPLETED
 
 
+def _send_with_ctx(received):
+    @tool(name="send", requires_approval=True)
+    def send(value: str, ctx):
+        received.append((value, ctx))
+        return {"sent": value}
+
+    return send
+
+
+def _send_with_context(received):
+    @tool(name="send", requires_approval=True)
+    def send(value: str, context):
+        received.append((value, context))
+        return {"sent": value}
+
+    return send
+
+
+@pytest.mark.parametrize("make_tool", [_send_with_ctx, _send_with_context])
+def test_an_approved_tool_that_takes_the_run_context_suspends_with_its_arguments_only(make_tool):
+    class Policy(ApprovalPolicy):
+        def verify(self, request: ApprovalRequest, decision: ApprovalDecision) -> bool:
+            return decision.signature == "verified"
+
+    received = []
+    send_tool = make_tool(received)
+
+    agent = Agent(
+        name="assistant",
+        instructions="Help.",
+        tools=[send_tool],
+        model=FakeModel([
+            ModelResponse(tool_calls=[ToolCall(tool_call_id="call-1", name="send", arguments={"value": "ok"})]),
+            "Delivered.",
+        ]),
+    )
+    flow = Flow(name="approval-flow", entrypoint=agent, agents=[])
+    with pytest.raises(FlowSuspended) as error:
+        flow.run("send it", flow_instance_id="flow-1")
+
+    suspension = error.value.state.suspension
+    assert suspension.approval_request.arguments == {"value": "ok"}
+    assert suspension.pending_tool_call.arguments == {"value": "ok"}
+    result = flow.resume(
+        error.value.state,
+        ApprovalDecision(request_id="call-1", decision=ApprovalDecisionType.APPROVED, signature="verified"),
+        approval_policy=Policy(),
+    )
+    assert result.output == "Delivered."
+    assert received[0][0] == "ok" and isinstance(received[0][1], RunContext)
+
+
+def test_async_approval_request_leaves_out_the_injected_context():
+    import asyncio
+
+    @tool(requires_approval=True)
+    async def send(value: str, ctx):
+        return value
+
+    with pytest.raises(ApprovalRequired) as error:
+        asyncio.run(
+            ToolExecutor([send]).execute_async(
+                ToolCall(tool_call_id="call-1", name="send", arguments={"value": "ok"}),
+                context=RunContext(input=None),
+            )
+        )
+    assert error.value.request.arguments == {"value": "ok"}
+
+
 def test_eval_runner_checks_output_agent_and_tools():
     agent = Agent(name="a", instructions="Help.", model=FakeModel(["ok"]))
     flow = Flow(name="f", entrypoint=agent, agents=[])
