@@ -665,7 +665,31 @@ integration are provided by `modmex-lambda`.
 
 Async agent runs and `MCPClientManager` connect to MCP servers concurrently.
 Each connection caches its tool catalog. Discovery and cursor pagination within
-one server stay ordered.
+one server stay ordered. Concurrent `connect()` calls on one connection share a
+single discovery.
+
+### IAM-signed servers and a catalog that expires
+
+An MCP server behind API Gateway with IAM auth (as `modmex-lambda` deploys it)
+takes `auth=AwsSigV4(service="execute-api")`: each request body is encoded once
+and those exact bytes are signed and sent, so a non-ASCII argument never breaks
+the signature. Credentials come from the execution role (botocore's chain).
+
+```python
+from modmex_ai import MCPClientConnection
+from modmex_ai.aws import AwsSigV4
+
+loads = MCPClientConnection(
+    "https://api.example.com/loads/mcp",
+    auth=AwsSigV4(service="execute-api"),  # region from AWS_REGION
+    tools_ttl=300,                          # list the tools again after 5 minutes
+)
+```
+
+Keep the connection at module scope in a Lambda: it reconnects on each new event
+loop. With `tools_ttl`, an agent's run after that many seconds lists the tools
+again, so a server deployed with new tools is seen without a cold start; if that
+listing fails, the cached tools keep serving.
 
 Set `Agent(..., parallel_tool_calls=True)` to execute the tool calls returned in
 one model response concurrently in `run_async` and `arun_stream`. The default is

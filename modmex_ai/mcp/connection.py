@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import logging
+from time import monotonic
+from typing import TYPE_CHECKING, Any
 
 from modmex_ai.http.async_client import AsyncHttpClient
 from modmex_ai.mcp.client import MCPClient
@@ -12,12 +14,20 @@ from modmex_ai.mcp.client import MCPHeaders
 if TYPE_CHECKING:
     import asyncio
 
+logger = logging.getLogger(__name__)
+
 
 class MCPClientConnection:
     """Bind one MCP client to an agent's remote tools.
 
-    Discovery is lazy and asynchronous.  The connection caches the tool
-    catalog until :meth:`invalidate_tools_cache` is called.
+    Discovery is lazy and asynchronous. The connection caches the tool
+    catalog until :meth:`invalidate_tools_cache` is called or, with
+    ``tools_ttl``, until that many seconds pass: an agent's next run then lists
+    the tools again (a server deployed with new tools is seen without a
+    restart). If listing them again fails, the cached catalog keeps serving.
+
+    ``auth`` signs each request (see :class:`MCPClient`), e.g.
+    ``AwsSigV4(service="execute-api")`` for an API Gateway with IAM auth.
     """
 
     def __init__(
@@ -28,14 +38,16 @@ class MCPClientConnection:
         headers: MCPHeaders | None = None,
         http: AsyncHttpClient | None = None,
         discover: bool = True,
+        auth: Any = None,
+        tools_ttl: float | None = None,
     ) -> None:
         if client is not None and url_or_client is not None:
             raise ValueError("Provide either url_or_client or client, not both")
         source = client if client is not None else url_or_client
         if isinstance(source, MCPClient):
-            if headers is not None or http is not None:
+            if headers is not None or http is not None or auth is not None:
                 raise ValueError(
-                    "headers and http require a URL, "
+                    "headers, http and auth require a URL, "
                     "not an injected MCPClient"
                 )
             self.client = source
@@ -45,11 +57,16 @@ class MCPClientConnection:
                 source,
                 headers=headers,
                 http=http,
+                auth=auth,
             )
             self._owns_client = True
         else:
             raise TypeError("MCPClientConnection requires a URL or MCPClient")
+        if tools_ttl is not None and tools_ttl <= 0:
+            raise ValueError("tools_ttl must be positive")
         self.discover_on_connect = discover
+        self.tools_ttl = tools_ttl
+        self._listed_at: float | None = None
         self._tools: list[RemoteTool] | None = None
         self._connected = False
         # One discovery at a time: callers that arrive while it runs wait for it.
@@ -62,13 +79,23 @@ class MCPClientConnection:
         return self._connected
 
     @property
+    def stale(self) -> bool:
+        """Connected, but the catalog is older than ``tools_ttl``."""
+        return (
+            self._connected
+            and self.tools_ttl is not None
+            and self._listed_at is not None
+            and monotonic() - self._listed_at >= self.tools_ttl
+        )
+
+    @property
     def tools(self) -> list[RemoteTool]:
         if self._tools is None:
             raise RuntimeError("MCP client is not connected; call await connect() first")
         return list(self._tools)
 
     async def connect(self) -> "MCPClientConnection":
-        if self._connected and self._tools is not None:
+        if self._connected and self._tools is not None and not self.stale:
             return self
         import asyncio  # not at import time: importing modmex_ai stays cheap on cold starts
 
@@ -79,9 +106,16 @@ class MCPClientConnection:
         if task is None or task.done() or task.get_loop() is not loop:
             task = loop.create_task(self._discover(self._generation))
             self._connecting = task
+        refreshing = self._connected and self._tools is not None
         try:
             # shield: a caller cancelled while waiting does not cancel the others' discovery.
             await asyncio.shield(task)
+        except Exception as error:
+            if not refreshing or self._tools is None:
+                raise
+            # A refresh that fails keeps the catalog that worked; try again after another ttl.
+            logger.warning("MCP %s: listing tools again failed, keeping the cached ones: %s", self.client.url, error)
+            self._listed_at = monotonic()
         finally:
             if task.done() and self._connecting is task:
                 self._connecting = None
@@ -93,6 +127,7 @@ class MCPClientConnection:
         tools = await self.client.list_tools()
         if generation == self._generation:
             self._tools = tools
+            self._listed_at = monotonic()
             self._connected = True
 
     async def refresh_tools(self) -> list[RemoteTool]:
@@ -100,6 +135,7 @@ class MCPClientConnection:
             await self.connect()
         else:
             self._tools = await self.client.list_tools()
+            self._listed_at = monotonic()
         return self.tools
 
     def invalidate_tools_cache(self) -> None:

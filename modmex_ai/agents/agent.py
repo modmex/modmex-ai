@@ -421,7 +421,8 @@ class Agent:
         tasks = [
             asyncio.create_task(client.connect())
             for client in self.mcp_clients
-            if not client.connected
+            # stale: a tools_ttl has passed, so the catalog is listed again.
+            if not client.connected or getattr(client, "stale", False)
         ]
         try:
             await asyncio.gather(*tasks)

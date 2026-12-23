@@ -7,6 +7,7 @@ import inspect
 from typing import Any
 
 from modmex_ai.http.async_client import AsyncHttpClient
+from modmex_ai.http.client import encode_json_body
 from modmex_ai.http.retries import RetryConfig
 from modmex_ai.http.sse import parse_sse_lines_async
 from modmex_ai.mcp.tools import RemoteTool
@@ -30,9 +31,14 @@ class MCPClient:
         headers: MCPHeaders | None = None,
         http: AsyncHttpClient | None = None,
         protocol_version: str = "2026-07-28",
+        auth: Any = None,
     ) -> None:
         self.url = url
         self.headers = headers or {}
+        #: Optional request signer with ``sign(method, url, headers, body) -> headers``,
+        #: e.g. ``AwsSigV4(service="execute-api")`` for an API Gateway with IAM auth.
+        #: The body is encoded once and those exact bytes are signed and sent.
+        self.auth = auth
         self.http = http or AsyncHttpClient()
         self._owns_http = http is None
         self.protocol_version = protocol_version
@@ -133,8 +139,7 @@ class MCPClient:
     async def stream_events(self, method: str, params: dict[str, Any] | None = None):
         """Yield decoded SSE events from an MCP request."""
         self._request_id += 1
-        data = self._payload(method, params, self._request_id)
-        headers = await self._request_headers(method, params, data)
+        headers, data = await self._outgoing(method, params, self._payload(method, params, self._request_id))
         chunks = self.http.post_json_stream(
             self.url,
             headers=headers,
@@ -175,11 +180,11 @@ class MCPClient:
 
     async def _stream_request(self, method: str, params: dict[str, Any], request_id: int):
         self._request_id = request_id
-        headers = await self._request_headers(method, params, self._payload(method, params, request_id))
+        headers, data = await self._outgoing(method, params, self._payload(method, params, request_id))
         chunks = self.http.post_json_stream(
             self.url,
             headers=headers,
-            data=self._payload(method, params, request_id),
+            data=data,
             **_supported(self.http.post_json_stream, retry=self._retry(method)),
         )
         async for event in parse_sse_lines_async(chunks):
@@ -188,8 +193,7 @@ class MCPClient:
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self._request_id += 1
         request_id = self._request_id
-        payload = self._payload(method, params, request_id)
-        headers = await self._request_headers(method, params, payload)
+        headers, payload = await self._outgoing(method, params, self._payload(method, params, request_id))
         # Only pass options the transport supports (injected transports may be
         # minimal). Never retry the call on TypeError: it may already have run.
         response = await self.http.post_json(
@@ -253,6 +257,21 @@ class MCPClient:
         if isinstance(schema, dict) and isinstance(params.get("arguments"), dict):
             headers.update(extract_mcp_parameter_headers(input_schema=schema, arguments=params["arguments"]))
         return headers
+
+    async def _outgoing(
+        self,
+        method: str,
+        params: dict[str, Any] | None,
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, str], dict[str, Any] | bytes]:
+        """The headers and body to send; with ``auth``, the body as the bytes it signed."""
+        headers = await self._request_headers(method, params, payload)
+        if self.auth is None:
+            return headers, payload
+        body = encode_json_body(payload)
+        # The transport sends this content-type; signed here, it must match on the wire.
+        signed = {"content-type": "application/json", **headers}
+        return self.auth.sign("POST", self.url, signed, body), body
 
     async def _request_headers(
         self,
